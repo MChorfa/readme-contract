@@ -6,6 +6,7 @@ mod rules;
 mod run;
 
 use model::{Lock, Readme};
+use std::collections::BTreeSet;
 use std::fs;
 use std::path::Path;
 use std::process::ExitCode;
@@ -160,7 +161,13 @@ fn check(root: &Path) -> Result<(), Stop> {
     if fs::read_to_string(root.join(OUTPUT)).ok().as_deref() != Some(&text) {
         found.push(format!("R1 {OUTPUT} differs from what {SOURCE} produces. Edit {SOURCE}, then: readme run"));
     }
-    for (path, want) in &lock.badge_sha256 {
+    // Anyone can edit the lock, so its paths are compared and never opened or printed.
+    let wanted: BTreeSet<String> = badge::wanted(&r).map(|(path, ..)| path).collect();
+    if !lock.badge_sha256.keys().eq(&wanted) {
+        found.push(format!("R1 {LOCK} does not list the badges {SOURCE} asks for. Run: readme run"));
+    }
+    for path in &wanted {
+        let Some(want) = lock.badge_sha256.get(path) else { continue };
         if fs::read(root.join(path)).map(|b| badge::sha256(&b)).ok().as_ref() != Some(want) {
             found.push(format!("R1 {path} is missing or was edited. Run: readme run"));
         }
