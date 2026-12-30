@@ -3,7 +3,9 @@
 use crate::model::*;
 use regex::Regex;
 use std::collections::BTreeMap;
-use std::fs::{self, File};
+use std::fs::{self, DirBuilder, File};
+use std::io::Read;
+use std::os::unix::fs::DirBuilderExt;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
@@ -39,9 +41,11 @@ impl Drop for Session<'_> {
 
 impl<'a> Session<'a> {
     pub fn new(root: &Path, pass_env: &'a [String]) -> Result<Self, String> {
-        let dir = std::env::temp_dir().join(format!("readme-run-{}", std::process::id()));
-        fs::create_dir_all(dir.join("log")).map_err(|e| e.to_string())?;
+        let dir = session_path().map_err(|e| e.to_string())?;
+        private_dir(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+        // Only now: dropping a Session deletes its folder, which must be one we made.
         let session = Session { dir, pass_env, servers: Vec::new(), seq: 0 };
+        fs::create_dir(session.dir.join("log")).map_err(|e| e.to_string())?;
         copy_repo(root, &session.repo())?;
         Ok(session)
     }
@@ -150,6 +154,18 @@ impl<'a> Session<'a> {
     }
 }
 
+/// The temporary folder may be shared, so the name must not be one another user can guess.
+fn session_path() -> std::io::Result<PathBuf> {
+    let mut id = [0; 8];
+    File::open("/dev/urandom")?.read_exact(&mut id)?;
+    Ok(std::env::temp_dir().join(format!("readme-run-{:016x}", u64::from_ne_bytes(id))))
+}
+
+/// Fails if anything is there already, even a link that points nowhere.
+fn private_dir(dir: &Path) -> std::io::Result<()> {
+    DirBuilder::new().mode(0o700).create(dir)
+}
+
 fn expect(out: &str, see: &str) -> Result<(), String> {
     if out.contains(see) {
         return Ok(());
@@ -235,4 +251,19 @@ pub fn all(r: &Readme, root: &Path) -> Result<BTreeMap<String, Outcome>, String>
         record(claim_key(&c.id), &c.says, res);
     }
     Ok(results)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The folder is deleted at the end, so taking over an existing one would also delete it.
+    #[test]
+    fn a_session_folder_that_exists_is_refused() {
+        let dir = session_path().unwrap();
+        fs::create_dir(&dir).unwrap();
+        let again = private_dir(&dir);
+        fs::remove_dir(&dir).unwrap();
+        assert_eq!(again.unwrap_err().kind(), std::io::ErrorKind::AlreadyExists);
+    }
 }

@@ -201,6 +201,31 @@ fn commands_do_not_inherit_secrets() {
     assert_eq!(done(r.cmd(&["run"]).env("API_KEY", "k").output().unwrap()).0, 1);
 }
 
+/// `$0` is the program under test. `exec` keeps the pid, so `$$` is the pid it runs under.
+fn from_sh(r: &Repo, tmp: &Repo, script: &str) -> (i32, String) {
+    let mut sh = Command::new("sh");
+    sh.args(["-c", script, env!("CARGO_BIN_EXE_readme")]).current_dir(&r.0).env("TMPDIR", &tmp.0);
+    done(sh.output().unwrap())
+}
+
+#[test]
+fn other_users_cannot_open_the_session_folder() {
+    let step = ("wc -l < f.txt\", see: \"3\"", "ls -ld .. | cut -c1-10\", see: \"drwx------\"");
+    let (r, tmp) = (Repo::with(&[step]), Repo::empty());
+    let (code, out) = from_sh(&r, &tmp, "umask 022; exec \"$0\" run");
+    assert_eq!(code, 0, "{out}");
+}
+
+#[test]
+fn a_session_does_not_use_a_folder_made_from_its_pid() {
+    let (r, tmp) = (Repo::with(&[]), Repo::empty());
+    let script = "mkdir \"$TMPDIR/readme-run-$$\" && echo mine > \"$TMPDIR/readme-run-$$/planted\" && echo $$ > \"$TMPDIR/pid\" && exec \"$0\" run";
+    let (code, out) = from_sh(&r, &tmp, script);
+    assert_eq!(code, 0, "{out}");
+    let planted = format!("readme-run-{}/planted", tmp.get("pid").trim());
+    assert!(tmp.0.join(&planted).exists(), "the run took over and deleted {planted}");
+}
+
 #[test]
 fn servers_stay_up_for_later_steps_and_are_stopped_after() {
     let r = Repo::with(&[("run: \"wc -l < f.txt\", see: \"3\"", "run: \"PID_FILE; touch up; sleep 600; wait\", ready: \"test -e up\"")]);
