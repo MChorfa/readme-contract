@@ -1,0 +1,28 @@
+contract: 1
+name: FILL-name
+kind: cli
+summary: "FILL: what a person can do with it, and how it differs from the obvious alternative."
+stage: { is: experiment, means: "FILL: what may break, and what will not." }
+use_when:
+  - "FILL: a situation the reader is in"
+avoid_when:
+  - "FILL: a situation where another tool fits better, and its name"
+start:
+  needs:
+    - { what: "FILL: tool and version", run: "FILL --version", see: "1.2" }
+  steps:
+    - { do: "Build it", run: "FILL", makes: "target/release/FILL" }
+    - { do: "FILL: get one useful result", run: "FILL", see: "text it prints" }
+tasks:
+  - { do: "FILL: the next job people ask about", run: "FILL", see: "text it prints" }
+claims:
+  - id: tests
+    says: "The tests pass."
+    by: tested
+    run: "FILL"
+    count: '(\d+) passed'
+    badge: tests
+limits:
+  - "FILL: what does not work or is not checked"
+owner: "FILL: who answers, and where to ask"
+license: { name: "FILL", file: LICENSE }

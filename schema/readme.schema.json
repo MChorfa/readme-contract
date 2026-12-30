@@ -1,0 +1,121 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:readme-contract:readme:1",
+  "title": "readme.yaml",
+  "description": "The facts a README may state. README.md is rendered from this file. There is no field for a feature list, a mission or a badge typed by hand.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["contract", "name", "kind", "summary", "stage", "use_when", "avoid_when", "limits", "owner", "license"],
+  "properties": {
+    "contract": { "const": 1 },
+    "name": { "type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9 ._/-]{0,59}$" },
+    "kind": { "enum": ["cli", "service", "library", "spec"] },
+    "summary": {
+      "description": "One sentence: what a reader can do with this, and what makes it different from the obvious alternative. Name things, not qualities.",
+      "type": "string", "minLength": 20, "maxLength": 140
+    },
+    "stage": {
+      "type": "object", "additionalProperties": false, "required": ["is", "means"],
+      "properties": {
+        "is": { "enum": ["experiment", "usable", "stable", "archived"] },
+        "means": { "description": "What a reader should expect at this stage.", "$ref": "#/$defs/line" }
+      }
+    },
+    "use_when": { "description": "Situations, not features.", "$ref": "#/$defs/shortList" },
+    "avoid_when": { "description": "Situations where a reader should pick something else. Name the something else.", "$ref": "#/$defs/shortList" },
+    "start": {
+      "description": "The shortest path from a clean checkout to one visible result.",
+      "type": "object", "additionalProperties": false, "required": ["steps"],
+      "properties": {
+        "needs": {
+          "type": "array", "maxItems": 5,
+          "items": {
+            "type": "object", "additionalProperties": false, "required": ["what", "run", "see"],
+            "properties": { "what": { "$ref": "#/$defs/line" }, "run": { "$ref": "#/$defs/command" }, "see": { "$ref": "#/$defs/see" } }
+          }
+        },
+        "steps": { "type": "array", "minItems": 1, "maxItems": 5, "items": { "$ref": "#/$defs/step" } }
+      }
+    },
+    "tasks": {
+      "description": "Other jobs a reader came to do, in the order they are asked about. Reference material goes in docs/ and gets a link.",
+      "type": "array", "maxItems": 7, "items": { "$ref": "#/$defs/step" }
+    },
+    "claims": {
+      "description": "Every quality the README asserts. A claim without a command is not a claim: move it to limits, or delete it.",
+      "type": "array", "maxItems": 8, "items": { "$ref": "#/$defs/claim" }
+    },
+    "limits": {
+      "description": "What does not work, is not checked, or surprises people. Never empty.",
+      "type": "array", "minItems": 1, "maxItems": 8, "items": { "type": "string", "minLength": 15, "maxLength": 220 }
+    },
+    "links": {
+      "type": "array", "maxItems": 7,
+      "items": {
+        "type": "object", "additionalProperties": false, "required": ["to", "for"],
+        "properties": {
+          "to": { "type": "string", "minLength": 1 },
+          "for": { "description": "The question the target answers, as a phrase.", "$ref": "#/$defs/line" }
+        }
+      }
+    },
+    "owner": { "description": "Who answers, and where to ask.", "$ref": "#/$defs/line" },
+    "license": {
+      "type": "object", "additionalProperties": false, "required": ["name"],
+      "properties": { "name": { "$ref": "#/$defs/line" }, "file": { "type": "string" } }
+    },
+    "badges": {
+      "description": "Render one badge per claim that has a `badge` label. Leave out for a README with no images.",
+      "type": "object", "additionalProperties": false, "required": ["renderer", "dir"],
+      "properties": { "renderer": { "const": "shieldcn" }, "dir": { "type": "string", "pattern": "^[A-Za-z0-9_][A-Za-z0-9_/-]*$" } }
+    },
+    "pass_env": {
+      "description": "Names of extra environment variables the commands need. Everything else is removed before a command runs.",
+      "type": "array", "items": { "type": "string", "pattern": "^[A-Z_][A-Z0-9_]*$" }
+    }
+  },
+  "allOf": [
+    { "if": { "properties": { "kind": { "enum": ["cli", "service", "library"] } } }, "then": { "required": ["start"] } },
+    { "if": { "properties": { "kind": { "const": "service" } } },
+      "then": { "properties": { "start": { "properties": { "steps": { "contains": { "required": ["ready"] } } } } } } },
+    { "if": { "properties": { "kind": { "const": "spec" } } }, "then": { "required": ["links"], "properties": { "links": { "minItems": 1 } } } }
+  ],
+  "$defs": {
+    "line": { "type": "string", "minLength": 2, "maxLength": 140, "pattern": "^[^\\n]*$" },
+    "shortList": { "type": "array", "minItems": 1, "maxItems": 3, "items": { "$ref": "#/$defs/line" } },
+    "command": { "type": "string", "minLength": 1, "maxLength": 600 },
+    "see": { "description": "Text the command prints. The README shows it, and `readme run` looks for it.", "type": "string", "minLength": 1, "maxLength": 160, "pattern": "^[^\\n]*$" },
+    "timeout_s": { "type": "integer", "minimum": 1, "maximum": 3600 },
+    "step": {
+      "type": "object", "additionalProperties": false, "required": ["do", "run"],
+      "properties": {
+        "do": { "description": "An instruction, starting with a verb.", "$ref": "#/$defs/line" },
+        "run": { "$ref": "#/$defs/command" },
+        "see": { "$ref": "#/$defs/see" },
+        "makes": { "description": "Path of a file the command creates, for commands that print nothing.", "type": "string", "minLength": 1 },
+        "ready": { "description": "For a command that keeps running: a second command that succeeds once it is up.", "$ref": "#/$defs/command" },
+        "timeout_s": { "$ref": "#/$defs/timeout_s" }
+      },
+      "oneOf": [{ "required": ["see"] }, { "required": ["makes"] }, { "required": ["ready"] }]
+    },
+    "claim": {
+      "type": "object", "additionalProperties": false, "required": ["id", "says", "by", "run"],
+      "properties": {
+        "id": { "type": "string", "pattern": "^[a-z][a-z0-9-]{1,39}$" },
+        "says": { "description": "One sentence, no stronger than what the command checks.", "$ref": "#/$defs/line" },
+        "by": {
+          "description": "proved: a proof kernel accepted it. bounded-checked: a model checker found no counterexample in its bounds. tested: a suite ran; give `count`. mirrored: two implementations agreed; give `count`. scanned: a tool read the source without running it.",
+          "enum": ["proved", "bounded-checked", "tested", "mirrored", "scanned"]
+        },
+        "run": { "$ref": "#/$defs/command" },
+        "see": { "$ref": "#/$defs/see" },
+        "count": { "description": "Regular expression with one capture group that holds how many checks passed.", "type": "string", "pattern": "\\(" },
+        "badge": { "description": "Badge label.", "type": "string", "pattern": "^[\\p{L}\\p{N}][\\p{L}\\p{N} .+-]{0,23}$" },
+        "timeout_s": { "$ref": "#/$defs/timeout_s" }
+      },
+      "if": { "properties": { "by": { "enum": ["tested", "mirrored"] } } },
+      "then": { "required": ["count"] },
+      "else": { "required": ["see"] }
+    }
+  }
+}

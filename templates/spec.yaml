@@ -1,0 +1,22 @@
+contract: 1
+name: FILL-name
+kind: spec
+summary: "FILL: what the document lets two parties agree on, and who they are."
+stage: { is: experiment, means: "FILL: which parts may change." }
+use_when:
+  - "FILL: a situation the reader is in"
+avoid_when:
+  - "FILL: a situation where another spec fits better, and its name"
+claims:
+  - id: vectors
+    says: "The reference implementation passes the test vectors."
+    by: tested
+    run: "FILL"
+    count: '(\d+) passed'
+    badge: vectors
+limits:
+  - "FILL: what the text leaves open or nobody has reviewed"
+links:
+  - { to: "FILL.md", for: "FILL: read the rules themselves" }
+owner: "FILL: who answers, and where to ask"
+license: { name: "FILL", file: LICENSE }
