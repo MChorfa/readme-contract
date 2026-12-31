@@ -208,7 +208,7 @@ pub fn lint(r: &Readme, root: &Path) -> Vec<String> {
     let files = r.links.iter().map(|l| l.to.as_str()).chain(r.license.file.as_deref());
     for to in files {
         let path = to.split('#').next().unwrap_or_default();
-        if to.contains("://") || path.is_empty() {
+        if to.contains("://") || to.starts_with("mailto:") || path.is_empty() {
             continue;
         }
         if !root.join(path).exists() {

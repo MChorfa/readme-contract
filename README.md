@@ -4,7 +4,7 @@
 
 Writes README.md from a short file of facts, runs every command in it, and fails when one stops being true.
 
-[![tests: 36 passed](docs/readme/tests.svg)](#what-is-checked)
+[![tests: 41 passed](docs/readme/tests.svg)](#what-is-checked)
 
 **Stage: experiment.** Tried on this repository and on shieldcn-zig. The file format may change.
 
@@ -42,7 +42,7 @@ You need:
 
 ## Do more
 
-**Start a contract in your own repository, then replace every `FILL`.**
+**Make a starter contract in `demo/`. In your own repository, run `readme init cli` there and replace every `FILL`.**
 
 ```sh
 (mkdir -p demo && cd demo && ../target/release/readme init cli)
@@ -72,13 +72,14 @@ You see `"title": "readme.yaml"`.
 
 | Claim | How | Last result |
 | --- | --- | --- |
-| The tests pass, including one that draws badges with a real shieldcn. | tested: `cargo test -- --include-ignored` | 36 passed |
+| The tests pass, including one that draws badges with a real shieldcn. | tested: `cargo test -- --include-ignored` | 41 passed |
 
 ## Known limits
 
 - `readme run` executes the commands in `readme.yaml`. Treat that file like a Makefile, and do not run it on code you have not read.
 - It cannot tell whether a command checks the right thing. A person has to read each claim next to its command.
 - The lock file is a record, not proof. Someone can edit it, so run `readme run` in CI and compare with `git diff`.
+- The tests of this repository need a `shieldcn` binary. Set `SHIELDCN` to its path, or its own `readme run` stops.
 - Word rules are a list. They catch common filler, not every bad sentence.
 
 ## Where next
