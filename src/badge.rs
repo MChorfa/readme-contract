@@ -121,6 +121,14 @@ fn escape(text: &str) -> String {
     out
 }
 
+/// Every badge readme.yaml asks for: file path, claim, label. The schema keeps `dir` and
+/// `id` free of dots and leading slashes, so the paths stay inside the repository.
+pub fn wanted(r: &Readme) -> impl Iterator<Item = (String, &Claim, &str)> {
+    r.badges.iter().flat_map(|b| {
+        r.claims.iter().filter_map(|c| Some((file(&b.dir, &c.id), c, c.badge.as_deref()?)))
+    })
+}
+
 /// Draw every badge. Returns file path -> bytes.
 pub fn draw_all(
     r: &Readme,
@@ -128,11 +136,10 @@ pub fn draw_all(
     results: &BTreeMap<String, Outcome>,
 ) -> Result<BTreeMap<String, Vec<u8>>, String> {
     let mut out = BTreeMap::new();
-    let (Some(b), Some(shieldcn)) = (&r.badges, shieldcn) else { return Ok(out) };
-    for c in &r.claims {
-        let Some(label) = &c.badge else { continue };
+    let Some(shieldcn) = shieldcn else { return Ok(out) };
+    for (path, c, label) in wanted(r) {
         let o = &results[&claim_key(&c.id)];
-        out.insert(file(&b.dir, &c.id), shieldcn.draw(label, &message(o), o.ok)?);
+        out.insert(path, shieldcn.draw(label, &message(o), o.ok)?);
     }
     Ok(out)
 }

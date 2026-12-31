@@ -1,8 +1,9 @@
 //! Drives the real binary against real git repositories in temporary directories.
 
+use sha2::{Digest, Sha256};
 use std::fs;
 use std::path::PathBuf;
-use std::process::{Command, Output};
+use std::process::{Command, Output, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 static N: AtomicUsize = AtomicUsize::new(0);
@@ -182,6 +183,61 @@ fn hand_edits_and_stale_sources_are_caught() {
     assert!(code == 1 && out.contains("R1 readme.yaml changed"), "{out}");
 }
 
+const OTHER_BADGES: &str = "R1 readme.lock.json does not list the badges readme.yaml asks for. Run: readme run";
+
+#[test]
+fn check_refuses_a_lock_that_lists_other_badges() {
+    let (r, outside) = (Repo::with(&[]), Repo::empty());
+    assert_eq!(r.readme(&["run"]).0, 0);
+    let clean = r.get("readme.lock.json");
+
+    // One too many. The hash is right, so only the name can give it away.
+    outside.put("file", "x");
+    let path = outside.0.join("file");
+    r.put("readme.lock.json", &with_badge(&clean, path.to_str().unwrap(), &sha256("x")));
+    let (code, out) = r.readme(&["check"]);
+    assert!(code == 1 && out.contains(OTHER_BADGES), "{out}");
+    assert!(!out.contains(path.to_str().unwrap()), "text from the lock must not be repeated: {out}");
+
+    // One too few.
+    let before = sha256(&r.get("readme.yaml"));
+    let on = r.get("readme.yaml").replace("by: tested", "by: tested\n    badge: tests");
+    r.put("readme.yaml", &on.replace("limits:", "badges: { renderer: shieldcn, dir: docs/readme }\nlimits:"));
+    r.put("readme.lock.json", &clean.replace(&before, &sha256(&r.get("readme.yaml"))));
+    let (code, out) = r.readme(&["check"]);
+    assert!(code == 1 && out.contains(OTHER_BADGES), "{out}");
+}
+
+#[test]
+fn check_never_opens_a_path_from_the_lock() {
+    let r = Repo::with(&[]);
+    assert_eq!(r.readme(&["run"]).0, 0);
+    // Opening a pipe that nobody writes to blocks for ever.
+    assert!(Command::new("mkfifo").arg("pipe").current_dir(&r.0).status().unwrap().success());
+    r.put("readme.lock.json", &with_badge(&r.get("readme.lock.json"), "pipe", ""));
+    let mut check = r.cmd(&["check"]).stderr(Stdio::null()).spawn().unwrap();
+    for _ in 0..100 {
+        if let Some(status) = check.try_wait().unwrap() {
+            assert_eq!(status.code(), Some(1));
+            return;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    check.kill().unwrap();
+    check.wait().unwrap();
+    panic!("check opened the pipe that the lock names");
+}
+
+fn sha256(text: &str) -> String {
+    Sha256::digest(text).iter().map(|b| format!("{b:02x}")).collect()
+}
+
+fn with_badge(lock: &str, path: &str, sha: &str) -> String {
+    let mut lock: serde_json::Value = serde_json::from_str(lock).unwrap();
+    lock["badge_sha256"][path] = sha.into();
+    lock.to_string()
+}
+
 #[test]
 fn a_step_cannot_lean_on_a_file_git_ignores() {
     let r = Repo::with(&[("wc -l < f.txt", "wc -l < local.txt")]);
@@ -199,6 +255,31 @@ fn commands_do_not_inherit_secrets() {
     assert_eq!(code, 0, "{out}");
     let r = Repo::with(&[step, ("contract: 1", "contract: 1\npass_env: [API_KEY]")]);
     assert_eq!(done(r.cmd(&["run"]).env("API_KEY", "k").output().unwrap()).0, 1);
+}
+
+/// `$0` is the program under test. `exec` keeps the pid, so `$$` is the pid it runs under.
+fn from_sh(r: &Repo, tmp: &Repo, script: &str) -> (i32, String) {
+    let mut sh = Command::new("sh");
+    sh.args(["-c", script, env!("CARGO_BIN_EXE_readme")]).current_dir(&r.0).env("TMPDIR", &tmp.0);
+    done(sh.output().unwrap())
+}
+
+#[test]
+fn other_users_cannot_open_the_session_folder() {
+    let step = ("wc -l < f.txt\", see: \"3\"", "ls -ld .. | cut -c1-10\", see: \"drwx------\"");
+    let (r, tmp) = (Repo::with(&[step]), Repo::empty());
+    let (code, out) = from_sh(&r, &tmp, "umask 022; exec \"$0\" run");
+    assert_eq!(code, 0, "{out}");
+}
+
+#[test]
+fn a_session_does_not_use_a_folder_made_from_its_pid() {
+    let (r, tmp) = (Repo::with(&[]), Repo::empty());
+    let script = "mkdir \"$TMPDIR/readme-run-$$\" && echo mine > \"$TMPDIR/readme-run-$$/planted\" && echo $$ > \"$TMPDIR/pid\" && exec \"$0\" run";
+    let (code, out) = from_sh(&r, &tmp, script);
+    assert_eq!(code, 0, "{out}");
+    let planted = format!("readme-run-{}/planted", tmp.get("pid").trim());
+    assert!(tmp.0.join(&planted).exists(), "the run took over and deleted {planted}");
 }
 
 #[test]
