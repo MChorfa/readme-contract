@@ -6,7 +6,7 @@ use std::path::Path;
 use std::sync::LazyLock;
 
 static TYPED_BADGE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r#"https?://(?:img\.shields\.io|shieldcn\.dev|badgen\.net|[^\s/)"]*shield[^\s/)"]*)/badge/([^\s)"?]+)"#).unwrap()
+    Regex::new(r#"https?://(?:img\.shields\.io|shieldcn\.dev|badgen\.net|[^\s/)"]*shield[^\s/)"]*)/(?:badge/([^\s)"?]+)|static/v1\?([^\s)"]+))"#).unwrap()
 });
 static PATH_IN_CODE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"`((?:[A-Za-z0-9_.-]+/)+[A-Za-z0-9_-]+\.[a-z]{1,5})`").unwrap());
@@ -14,25 +14,36 @@ static MARKUP: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"<[^>]*>|!?\[([^\]
 
 const FIRST_COMMAND_BY: usize = 40;
 
+/// Split a line after the marks that open or close a code block. No marks, no block.
+fn fence(line: &str) -> (&str, &str) {
+    let count = |mark: char| line.chars().take_while(|c| *c == mark).count();
+    let (mark, rest) = line.split_at(count('`').max(count('~')));
+    // Three backticks and more on the same line are inline code.
+    if mark.len() < 3 || (mark.starts_with('`') && rest.contains('`')) { ("", line) } else { (mark, rest) }
+}
+
 /// Findings as (line, message), in file order.
 pub fn audit(text: &str, dir: &Path) -> Vec<(usize, String)> {
     let mut out = Vec::new();
-    let mut in_code = false;
+    let mut open = None;
     let mut first_command = None;
     for (i, raw) in text.lines().enumerate() {
         let n = i + 1;
-        let fence = raw.trim_start().starts_with("```");
-        if fence {
-            in_code = !in_code;
-            if in_code && first_command.is_none() {
-                first_command = Some(n);
+        let (mark, rest) = fence(raw.trim_start());
+        if let Some(start) = open {
+            if mark.starts_with(start) && rest.trim().is_empty() {
+                open = None;
             }
+            continue;
         }
-        if fence || in_code {
+        if !mark.is_empty() {
+            open = Some(mark);
+            first_command = first_command.or(Some(n));
             continue;
         }
         for c in TYPED_BADGE.captures_iter(raw) {
-            out.push((n, format!("A1 badge \"{}\" was typed by hand, so it stays green when it stops being true. Back it with a claim or remove it.", &c[1])));
+            let text = c.get(1).or(c.get(2)).map_or("", |m| m.as_str());
+            out.push((n, format!("A1 badge \"{text}\" was typed by hand, so it stays green when it stops being true. Back it with a claim or remove it.")));
         }
         for c in PATH_IN_CODE.captures_iter(raw) {
             // No such top folder means the path is probably in the reader's repository.

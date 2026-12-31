@@ -18,7 +18,7 @@ start:
       run: "./target/release/readme audit examples/before.md || true"
       see: "14 findings"
 tasks:
-  - do: "Start a contract in your own repository, then replace every `FILL`"
+  - do: "Make a starter contract in `demo/`. In your own repository, run `readme init cli` there and replace every `FILL`"
     run: "(mkdir -p demo && cd demo && ../target/release/readme init cli)"
     see: "wrote readme.yaml"
   - do: "List the rules and who enforces each one"
@@ -39,6 +39,7 @@ limits:
   - "`readme run` executes the commands in `readme.yaml`. Treat that file like a Makefile, and do not run it on code you have not read."
   - "It cannot tell whether a command checks the right thing. A person has to read each claim next to its command."
   - "The lock file is a record, not proof. Someone can edit it, so run `readme run` in CI and compare with `git diff`."
+  - "The tests of this repository need a `shieldcn` binary. Set `SHIELDCN` to its path, or its own `readme run` stops."
   - "Word rules are a list. They catch common filler, not every bad sentence."
 links:
   - { to: "docs/adopt.md", for: "Set this up for every agent and in CI" }

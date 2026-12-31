@@ -70,6 +70,7 @@ fn each_rule_rejects_its_own_fault_and_only_that() {
         ("C1", claim, "echo 12 passed"),
         ("C1", claim, "make test || true"),
         ("C2", "by: tested", "by: scanned\n    see: \"x\""),
+        ("C3", "claims:\n", "claims:\n  - { id: suite, says: \"It counts.\", by: scanned, run: \"seq 1\", see: \"1\" }\n"),
         ("L1", "name: \"MIT\"", "name: \"MIT\", file: \"LICENSE\""),
         ("S1", "kind: cli", "kind: service"),
         ("S1", "limits: [\"It reads one file at a time.\"]", "limits: []"),
@@ -256,6 +257,51 @@ fn audit_points_at_the_line() {
     assert!(out.contains("OLD.md:4: W1 \"seamless\""), "{out}");
     assert!(out.contains("OLD.md:4: A3 `src/gone.rs`"), "{out}");
     assert!(out.contains("\n3 findings"), "code blocks are not prose: {out}");
+}
+
+#[test]
+fn audit_knows_every_kind_of_code_fence() {
+    let r = Repo::empty();
+    // A fence ends at the same character, at least as often. The inner one here ends nothing.
+    r.put("A.md", "# A\n\n~~~sh\nmake robust\n~~~\n\n````md\n```sh\nmake seamless\n```\nmake elegant\n````\nA sleek tool.\n");
+    let (code, out) = r.readme(&["audit", "A.md"]);
+    assert_eq!(code, 1);
+    assert!(out.contains("A.md:13: W1 \"sleek\"") && out.contains("\n1 finding"), "{out}");
+}
+
+#[test]
+fn audit_finds_a_badge_typed_as_a_query() {
+    let r = Repo::empty();
+    r.put("A.md", "# A\n\n![x](https://img.shields.io/static/v1?label=SLSA&message=3&color=green)\n\n```sh\nmake\n```\n");
+    let (code, out) = r.readme(&["audit", "A.md"]);
+    assert!(code == 1 && out.contains("A.md:3: A1 badge \"label=SLSA&message=3&color=green\""), "{out}");
+}
+
+#[test]
+fn audit_wants_the_first_command_near_the_top() {
+    let r = Repo::empty();
+    for (blank, code) in [(39, 0), (40, 1)] {
+        r.put("A.md", &format!("{}```sh\nmake\n```\n", "\n".repeat(blank)));
+        let (got, out) = r.readme(&["audit", "A.md"]);
+        assert!(got == code && out.contains("A2 the first command is on line 41") == (code == 1), "{blank}: {out}");
+    }
+}
+
+#[test]
+fn a_readme_over_the_limit_fails_in_run_and_check() {
+    let lines = "x\\n".repeat(150);
+    let r = Repo::with(&[("cat f.txt f.txt | wc -l", &format!(": '{lines}'\\ncat f.txt f.txt | wc -l"))]);
+    for command in ["run", "check"] {
+        let (code, out) = r.readme(&[command]);
+        assert!(code == 1 && out.contains("R3 README.md is ") && out.contains("\n1 finding"), "{command}: {out}");
+    }
+}
+
+#[test]
+fn a_mail_address_is_not_a_missing_file() {
+    let r = Repo::with(&[("limits:", "links: [{ to: \"mailto:sam@example.com\", for: \"Write to Sam\" }]\nlimits:")]);
+    let (code, out) = r.readme(&["run"]);
+    assert_eq!(code, 0, "{out}");
 }
 
 #[test]
