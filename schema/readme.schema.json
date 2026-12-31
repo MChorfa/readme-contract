@@ -12,7 +12,7 @@
     "kind": { "enum": ["cli", "service", "library", "spec"] },
     "summary": {
       "description": "One sentence: what a reader can do with this, and what makes it different from the obvious alternative. Name things, not qualities.",
-      "type": "string", "minLength": 20, "maxLength": 140
+      "type": "string", "minLength": 20, "maxLength": 140, "pattern": "^[^\\n\\r]*$"
     },
     "stage": {
       "type": "object", "additionalProperties": false, "required": ["is", "means"],
@@ -47,14 +47,14 @@
     },
     "limits": {
       "description": "What does not work, is not checked, or surprises people. Never empty.",
-      "type": "array", "minItems": 1, "maxItems": 8, "items": { "type": "string", "minLength": 15, "maxLength": 220 }
+      "type": "array", "minItems": 1, "maxItems": 8, "items": { "type": "string", "minLength": 15, "maxLength": 220, "pattern": "^[^\\n\\r]*$" }
     },
     "links": {
       "type": "array", "maxItems": 7,
       "items": {
         "type": "object", "additionalProperties": false, "required": ["to", "for"],
         "properties": {
-          "to": { "type": "string", "minLength": 1 },
+          "to": { "$ref": "#/$defs/target" },
           "for": { "description": "The question the target answers, as a phrase.", "$ref": "#/$defs/line" }
         }
       }
@@ -62,7 +62,7 @@
     "owner": { "description": "Who answers, and where to ask.", "$ref": "#/$defs/line" },
     "license": {
       "type": "object", "additionalProperties": false, "required": ["name"],
-      "properties": { "name": { "$ref": "#/$defs/line" }, "file": { "type": "string" } }
+      "properties": { "name": { "$ref": "#/$defs/line" }, "file": { "$ref": "#/$defs/target" } }
     },
     "badges": {
       "description": "Render one badge per claim that has a `badge` label. Leave out for a README with no images.",
@@ -81,10 +81,11 @@
     { "if": { "properties": { "kind": { "const": "spec" } } }, "then": { "required": ["links"], "properties": { "links": { "minItems": 1 } } } }
   ],
   "$defs": {
-    "line": { "type": "string", "minLength": 2, "maxLength": 140, "pattern": "^[^\\n]*$" },
+    "line": { "type": "string", "minLength": 2, "maxLength": 140, "pattern": "^[^\\n\\r]*$" },
+    "target": { "description": "A URL, or the path of a file in this repository.", "type": "string", "pattern": "^[^\\s()<>]+$" },
     "shortList": { "type": "array", "minItems": 1, "maxItems": 3, "items": { "$ref": "#/$defs/line" } },
     "command": { "type": "string", "minLength": 1, "maxLength": 600 },
-    "see": { "description": "Text the command prints. The README shows it, and `readme run` looks for it.", "type": "string", "minLength": 1, "maxLength": 160, "pattern": "^[^\\n]*$" },
+    "see": { "description": "Text the command prints. The README shows it, and `readme run` looks for it.", "type": "string", "minLength": 1, "maxLength": 160, "pattern": "^[^\\n\\r]*$" },
     "timeout_s": { "type": "integer", "minimum": 1, "maximum": 3600 },
     "step": {
       "type": "object", "additionalProperties": false, "required": ["do", "run"],
@@ -92,8 +93,11 @@
         "do": { "description": "An instruction, starting with a verb.", "$ref": "#/$defs/line" },
         "run": { "$ref": "#/$defs/command" },
         "see": { "$ref": "#/$defs/see" },
-        "makes": { "description": "Path of a file the command creates, for commands that print nothing.", "type": "string", "minLength": 1 },
-        "ready": { "description": "For a command that keeps running: a second command that succeeds once it is up.", "$ref": "#/$defs/command" },
+        "makes": {
+          "description": "Path of a file the command creates, for commands that print nothing. It must not be there before.",
+          "type": "string", "pattern": "^[^\\s/][^\\n\\r]*$", "not": { "pattern": "(^|/)\\.\\.(/|$)" }
+        },
+        "ready": { "description": "For a command that keeps running: a second command that fails before it starts and succeeds once it is up. The first must run until the last command here is done.", "$ref": "#/$defs/command" },
         "timeout_s": { "$ref": "#/$defs/timeout_s" }
       },
       "oneOf": [{ "required": ["see"] }, { "required": ["makes"] }, { "required": ["ready"] }]

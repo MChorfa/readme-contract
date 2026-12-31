@@ -36,7 +36,7 @@ pub fn readme(r: &Readme, lock: &Lock) -> String {
         if !start.needs.is_empty() {
             w!("You need:\n");
             for (i, n) in start.needs.iter().enumerate() {
-                w!("- {}. `{}` prints `{}`.{}", n.what, n.run, n.see, failed(result(&need_key(i))));
+                w!("- {} {} prints {}.{}", stop(&n.what), code(&n.run), code(&n.see), failed(result(&need_key(i))));
             }
             w!("");
         }
@@ -64,8 +64,8 @@ pub fn readme(r: &Readme, lock: &Lock) -> String {
                 Some(x) => format!("**failing**: {}", x.why.as_deref().unwrap_or("no reason recorded")),
                 None => "not run".into(),
             };
-            let run = c.run.trim().replace('\n', " && ");
-            w!("| {} | {}: {} | {} |", cell(&c.says), c.by, code_cell(&run), cell(&last));
+            // GitHub unescapes `\|` inside a code span when the span sits in a table.
+            w!("| {} | {}: {} | {} |", cell(&c.says), c.by, cell(&code(&c.run)), cell(&last));
         }
         w!("");
     }
@@ -106,14 +106,15 @@ fn step(o: &mut String, s: &Step, res: Option<&Outcome>, pad: &str) {
         let t = if t.is_empty() { String::new() } else { format!("{pad}{t}") };
         writeln!(o, "{t}").expect("write to string");
     };
-    line("```sh");
+    let fence = fence(&s.run, 3);
+    line(&format!("{fence}sh"));
     s.run.trim().lines().for_each(&mut line);
-    line("```");
+    line(&fence);
     line("");
     let after = match (&s.see, &s.makes, &s.ready) {
-        (Some(see), _, _) => format!("You see `{see}`."),
-        (_, Some(path), _) => format!("This creates `{path}`."),
-        (_, _, Some(ready)) => format!("Leave it running. In a second terminal, `{}` now succeeds.", ready.trim()),
+        (Some(see), _, _) => format!("You see {}.", code(see)),
+        (_, Some(path), _) => format!("This creates {}.", code(path)),
+        (_, _, Some(ready)) => format!("Leave it running. In a second terminal, {} now succeeds.", code(ready)),
         _ => String::new(),
     };
     line(&format!("{after}{}", failed(res)));
@@ -137,8 +138,17 @@ fn cell(s: &str) -> String {
     s.replace('|', "\\|").replace('\n', " ")
 }
 
-/// GitHub unescapes `\|` inside a code span when the span sits in a table.
-fn code_cell(s: &str) -> String {
-    let fence = if s.contains('`') { "``" } else { "`" };
-    format!("{fence}{}{fence}", cell(s))
+/// Enough backticks to quote a text that has backticks of its own.
+fn fence(s: &str, least: usize) -> String {
+    let longest = s.split(|c| c != '`').map(str::len).max().unwrap_or(0);
+    "`".repeat(least.max(longest + 1))
+}
+
+/// Inline code, one span a line: joining the lines would show a command nobody ran.
+fn code(s: &str) -> String {
+    let span = |l: &str| {
+        let (fence, pad) = (fence(l, 1), if l.starts_with('`') || l.ends_with('`') { " " } else { "" });
+        format!("{fence}{pad}{l}{pad}{fence}")
+    };
+    s.trim().lines().filter(|l| !l.trim().is_empty()).map(span).collect::<Vec<_>>().join("<br>")
 }

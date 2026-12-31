@@ -4,6 +4,7 @@
 use crate::model::Readme;
 use regex::{Regex, RegexBuilder};
 use std::path::Path;
+use std::process::Command;
 use std::sync::LazyLock;
 
 pub const TABLE: &[(&str, &str, &str)] = &[
@@ -13,10 +14,11 @@ pub const TABLE: &[(&str, &str, &str)] = &[
     ("W3", "no emoji", "lint"),
     ("W4", "no sentence over 25 words", "lint"),
     ("W5", "no placeholder text", "lint"),
+    ("W6", "no image, HTML tag or HTML comment in a text", "lint"),
     ("C1", "a claim's command can fail: no echo, printf, `|| true`", "lint"),
     ("C2", "a claim about tests says how many passed", "lint"),
     ("C3", "claim ids are unique", "lint"),
-    ("L1", "every local link points at a file that exists", "lint"),
+    ("L1", "every local link points at a file git can see", "lint"),
     ("R1", "README.md, the lock and the badges match readme.yaml", "check"),
     ("R2", "every recorded result passed", "check"),
     ("R3", "README.md is at most 160 lines", "check"),
@@ -63,7 +65,8 @@ static PLACEHOLDER_RE: LazyLock<Regex> = LazyLock::new(|| {
 static EMOJI_RE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"[\x{1F000}-\x{1FAFF}\x{2600}-\x{27BF}\x{2B50}\x{2B55}\x{FE0F}]").unwrap()
 });
-static CODE_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"`[^`]*`").unwrap());
+static MARKUP_RE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"!\[|</?[A-Za-z][A-Za-z0-9-]*[\s/>]|<!--").unwrap());
 static TEST_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)\btests?\b").unwrap());
 static CANT_FAIL_RE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"(?m)\b(echo|printf)\b|(\|\||;)\s*(true|:)\s*$|^\s*(true|:)\s*$").unwrap()
@@ -71,11 +74,54 @@ static CANT_FAIL_RE: LazyLock<Regex> = LazyLock::new(|| {
 
 const MAX_WORDS: usize = 25;
 
+/// Replace each code span with the word "code". This finds spans the way GitHub does. A
+/// simpler match would skip over an image that only looks as if it were inside one.
+fn without_code(text: &str) -> String {
+    let (mut out, mut rest) = (String::new(), text);
+    while let Some(at) = rest.find(['`', '\\']) {
+        out.push_str(&rest[..at]);
+        rest = &rest[at..];
+        if rest.starts_with('\\') {
+            let pair = rest.chars().take(2).map(char::len_utf8).sum();
+            out.push_str(&rest[..pair]);
+            rest = &rest[pair..];
+            continue;
+        }
+        let (open, after) = rest.split_at(ticks(rest));
+        if let Some(end) = span_end(after, open.len()) {
+            out.push_str("code");
+            rest = &after[end..];
+        } else {
+            out.push_str(open);
+            rest = after;
+        }
+    }
+    out + rest
+}
+
+/// How many backticks `text` starts with.
+fn ticks(text: &str) -> usize {
+    text.bytes().take_while(|b| *b == b'`').count()
+}
+
+/// A code span ends at the next run of exactly as many backticks as it began with.
+fn span_end(text: &str, open: usize) -> Option<usize> {
+    let mut at = 0;
+    while let Some(i) = text[at..].find('`') {
+        let n = ticks(&text[at + i..]);
+        at += i + n;
+        if n == open {
+            return Some(at);
+        }
+    }
+    None
+}
+
 /// `assured` is true where an assurance word is allowed: the text of a checked claim,
 /// or a limit, which is where "not certified" belongs.
 pub fn prose(text: &str, assured: bool) -> Vec<String> {
     let mut out = Vec::new();
-    let plain = CODE_RE.replace_all(text, "code");
+    let plain = without_code(text);
     if let Some(c) = FILLER_RE.captures(&plain) {
         out.push(format!("W1 \"{}\" tells the reader nothing. Say what it does, or cut it.", &c[1]));
     }
@@ -100,6 +146,9 @@ pub fn prose(text: &str, assured: bool) -> Vec<String> {
 pub fn lint(r: &Readme, root: &Path) -> Vec<String> {
     let mut out = Vec::new();
     let mut text = |at: String, s: &str, assured: bool| {
+        if MARKUP_RE.is_match(&without_code(s)) {
+            out.push(format!("W6 {at}: image or HTML. For a badge, give a claim a `badge` label. Otherwise use plain text."));
+        }
         out.extend(prose(s, assured).into_iter().map(|f| {
             let (id, rest) = f.split_once(' ').expect("finding starts with a rule id");
             format!("{id} {at}: {rest}")
@@ -159,11 +208,22 @@ pub fn lint(r: &Readme, root: &Path) -> Vec<String> {
     let files = r.links.iter().map(|l| l.to.as_str()).chain(r.license.file.as_deref());
     for to in files {
         let path = to.split('#').next().unwrap_or_default();
-        if !to.contains("://") && !path.is_empty() && !root.join(path).exists() {
+        if to.contains("://") || path.is_empty() {
+            continue;
+        }
+        if !root.join(path).exists() {
             out.push(format!("L1 {to}: no such file. Fix the path or drop the link."));
+        } else if !git_sees(root, path) {
+            out.push(format!("L1 {to}: git ignores this file or it is outside the repository, so other readers get a dead link."));
         }
     }
     out
+}
+
+/// git check-ignore exits 0 for an ignored path, 1 for any other and 128 for one outside the repository.
+fn git_sees(root: &Path, path: &str) -> bool {
+    let out = Command::new("git").args(["check-ignore", "-q", "--", path]).current_dir(root).output();
+    out.is_ok_and(|o| o.status.code() == Some(1))
 }
 
 /// Commands are not prose: keep only what W5 looks at.
