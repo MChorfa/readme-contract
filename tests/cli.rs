@@ -184,6 +184,14 @@ fn commands_do_not_inherit_secrets() {
     assert_eq!(done(r.cmd(&["run"]).env("API_KEY", "k").output().unwrap()).0, 1);
 }
 
+/// LANG alone can name a locale that LC_ALL was correcting, and then Python does not start.
+#[test]
+fn commands_keep_the_whole_locale() {
+    let r = Repo::with(&[("wc -l < f.txt\", see: \"3\"", "echo $LC_ALL $LC_CTYPE\", see: \"C.UTF-8 en_CA.UTF-8\"")]);
+    let (code, out) = done(r.cmd(&["run"]).env("LC_ALL", "C.UTF-8").env("LC_CTYPE", "en_CA.UTF-8").output().unwrap());
+    assert_eq!(code, 0, "{out}");
+}
+
 /// `$0` is the program under test. `exec` keeps the pid, so `$$` is the pid it runs under.
 fn from_sh(r: &Repo, tmp: &Repo, script: &str) -> (i32, String) {
     let mut sh = Command::new("sh");
