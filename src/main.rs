@@ -120,6 +120,7 @@ fn too_long(text: &str) -> Option<String> {
 
 fn run_all(root: &Path) -> Result<(), Stop> {
     let (source, r) = load(root)?;
+    run::catch_signals();
     // Before the slow part, so a missing renderer costs seconds and not minutes.
     let shieldcn = match &r.badges {
         Some(_) => Some(badge::Shieldcn::start().map_err(Stop::Broken)?),
@@ -128,7 +129,7 @@ fn run_all(root: &Path) -> Result<(), Stop> {
     let results = run::all(&r, root).map_err(Stop::Broken)?;
     let badges = badge::draw_all(&r, shieldcn.as_ref(), &results).map_err(Stop::Broken)?;
     let lock = Lock {
-        contract: 1,
+        contract: model::CONTRACT,
         source_sha256: badge::sha256(source.as_bytes()),
         results,
         badge_sha256: badges.iter().map(|(p, b)| (p.clone(), badge::sha256(b))).collect(),
@@ -153,8 +154,15 @@ fn check(root: &Path) -> Result<(), Stop> {
         return Err(stale(&format!("{LOCK} is missing")));
     };
     let lock: Lock = serde_json::from_str(&raw).map_err(|e| Stop::Broken(format!("{LOCK}: {e}")))?;
+    if lock.contract != model::CONTRACT {
+        return Err(stale(&format!("{LOCK} was written for another contract version")));
+    }
     if lock.source_sha256 != badge::sha256(source.as_bytes()) {
         return Err(stale(&format!("{SOURCE} changed since the last run")));
+    }
+    // A result that is left out would hide a failure.
+    if !lock.results.keys().eq(&model::keys(&r)) {
+        return Err(stale(&format!("{LOCK} does not hold one result for each command in {SOURCE}")));
     }
     let text = render::readme(&r, &lock);
     let mut found = failures(&lock);

@@ -4,7 +4,7 @@
   "results": {
     "claim.tests": {
       "ok": true,
-      "count": 20
+      "count": 36
     },
     "need.1": {
       "ok": true
@@ -26,6 +26,6 @@
     }
   },
   "badge_sha256": {
-    "docs/readme/tests.svg": "bb1a83c1da2f3a9458dff48336fd44da501687989efda6f6f4887c0a24f83f4d"
+    "docs/readme/tests.svg": "dea9c468c797f9956e741be3ce47224f861a69766d4d6a94854581a1bfda37c3"
   }
 }

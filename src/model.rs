@@ -2,9 +2,12 @@
 //! valid; these types only give the rest of the program names for it.
 
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 pub const SCHEMA: &str = include_str!("../schema/readme.schema.json");
+
+/// The version of both file formats. The schema accepts no other in readme.yaml.
+pub const CONTRACT: u32 = 1;
 
 #[derive(Debug, Deserialize)]
 pub struct Readme {
@@ -124,10 +127,19 @@ pub fn claim_key(id: &str) -> String {
     format!("claim.{id}")
 }
 
+/// The key of every result a run of this contract records.
+pub fn keys(r: &Readme) -> BTreeSet<String> {
+    let (needs, steps) = r.start.as_ref().map_or((0, 0), |s| (s.needs.len(), s.steps.len()));
+    let numbered = (0..needs).map(need_key).chain((0..steps).map(step_key)).chain((0..r.tasks.len()).map(task_key));
+    numbered.chain(r.claims.iter().map(|c| claim_key(&c.id))).collect()
+}
+
 /// Parse and validate. On failure returns one finding per schema violation.
 pub fn load(source: &str) -> Result<Readme, Vec<String>> {
-    let value: serde_json::Value =
-        serde_yaml_ng::from_str(source).map_err(|e| vec![format!("S1 not valid YAML: {e}")])?;
+    // Read as YAML first: going straight to JSON keeps the last of two equal keys and drops the other.
+    let value = serde_yaml_ng::from_str::<serde_yaml_ng::Value>(source)
+        .and_then(serde_yaml_ng::from_value::<serde_json::Value>)
+        .map_err(|e| vec![format!("S1 not valid YAML: {e}")])?;
     let schema: serde_json::Value = serde_json::from_str(SCHEMA).expect("embedded schema is JSON");
     let validator = jsonschema::validator_for(&schema).expect("embedded schema compiles");
     let errors: Vec<String> = validator

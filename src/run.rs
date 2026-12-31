@@ -8,14 +8,60 @@ use std::io::Read;
 use std::os::unix::fs::DirBuilderExt;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
+use std::process::{Child, Command, ExitStatus, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 const KEEP_ENV: &[&str] = &["PATH", "HOME", "USER", "LANG", "TMPDIR", "TERM"];
 const DEFAULT_TIMEOUT_S: u64 = 300;
+const READY_TIMEOUT_S: u64 = 30;
+/// How long to wait for an answer from a server that should not be there.
+const EARLY_PROBE_S: u64 = 5;
+const INTERRUPTED: &str = "interrupted. Nothing was written";
+
+static STOP: AtomicBool = AtomicBool::new(false);
+
+extern "C" fn on_signal(_: libc::c_int) {
+    STOP.store(true, Ordering::SeqCst);
+}
+
+/// Turn Ctrl-C and friends into an error, so that a `Session` is dropped and cleans up. The
+/// commands run in groups of their own, where the terminal's Ctrl-C does not reach them.
+pub fn catch_signals() {
+    let handler = on_signal as extern "C" fn(libc::c_int) as libc::sighandler_t;
+    for signal in [libc::SIGINT, libc::SIGTERM, libc::SIGHUP] {
+        // SAFETY: the handler only stores to an atomic, which is allowed in a signal handler.
+        // A signal the caller chose to ignore, as nohup does, stays ignored.
+        unsafe {
+            if libc::signal(signal, handler) == libc::SIG_IGN {
+                libc::signal(signal, libc::SIG_IGN);
+            }
+        }
+    }
+}
+
+fn interrupted() -> Result<(), String> {
+    if STOP.load(Ordering::SeqCst) { Err(INTERRUPTED.into()) } else { Ok(()) }
+}
 
 /// A command that runs in its own process group and dies with this value.
 struct Group(Child);
+
+impl Group {
+    /// None if it still runs at `end`.
+    fn wait_until(&mut self, end: Instant) -> Result<Option<ExitStatus>, String> {
+        loop {
+            interrupted()?;
+            if let Some(status) = self.0.try_wait().map_err(|e| e.to_string())? {
+                return Ok(Some(status));
+            }
+            if Instant::now() >= end {
+                return Ok(None);
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+}
 
 impl Drop for Group {
     fn drop(&mut self) {
@@ -25,10 +71,18 @@ impl Drop for Group {
     }
 }
 
+/// A command that later steps rely on, and the step that started it.
+struct Server {
+    key: String,
+    act: String,
+    group: Group,
+    log: PathBuf,
+}
+
 pub struct Session<'a> {
     dir: PathBuf,
     pass_env: &'a [String],
-    servers: Vec<Group>,
+    servers: Vec<Server>,
     seq: usize,
 }
 
@@ -81,15 +135,8 @@ impl<'a> Session<'a> {
     fn finish(&mut self, script: &str, timeout_s: Option<u64>) -> Result<String, String> {
         let limit = timeout_s.unwrap_or(DEFAULT_TIMEOUT_S);
         let (mut group, log) = self.spawn(script)?;
-        let start = Instant::now();
-        let status = loop {
-            if let Some(s) = group.0.try_wait().map_err(|e| e.to_string())? {
-                break s;
-            }
-            if start.elapsed() > Duration::from_secs(limit) {
-                return Err(format!("still running after {limit} s"));
-            }
-            std::thread::sleep(Duration::from_millis(20));
+        let Some(status) = group.wait_until(after(limit))? else {
+            return Err(format!("still running after {limit} s"));
         };
         let text = String::from_utf8_lossy(&fs::read(&log).map_err(|e| e.to_string())?).into_owned();
         if status.success() {
@@ -102,32 +149,65 @@ impl<'a> Session<'a> {
         })
     }
 
-    fn step(&mut self, s: &Step) -> Result<(), String> {
-        if let Some(ready) = &s.ready {
-            let limit = s.timeout_s.unwrap_or(30);
-            let (mut server, log) = self.spawn(&s.run)?;
-            let start = Instant::now();
-            while start.elapsed() < Duration::from_secs(limit) {
-                if let Some(status) = server.0.try_wait().map_err(|e| e.to_string())? {
-                    show_tail(&fs::read_to_string(&log).unwrap_or_default());
-                    return Err(format!("stopped before it was ready ({status})"));
-                }
-                if let Ok((mut probe, _)) = self.spawn(ready)
-                    && probe.0.wait().is_ok_and(|x| x.success())
-                {
-                    self.servers.push(server);
-                    return Ok(());
-                }
-                std::thread::sleep(Duration::from_millis(100));
+    /// Whether `script` succeeds before `end`.
+    fn probe(&mut self, script: &str, end: Instant) -> Result<bool, String> {
+        let (mut group, _) = self.spawn(script)?;
+        Ok(group.wait_until(end)?.is_some_and(|status| status.success()))
+    }
+
+    fn serve(&mut self, key: &str, s: &Step, ready: &str) -> Result<(), String> {
+        // Otherwise a server left over from before would answer for one that never started.
+        if self.probe(ready, after(EARLY_PROBE_S))? {
+            return Err("`ready` succeeded before the command ran".into());
+        }
+        let limit = s.timeout_s.unwrap_or(READY_TIMEOUT_S);
+        let (mut group, log) = self.spawn(&s.run)?;
+        let end = after(limit);
+        while Instant::now() < end {
+            if let Some(status) = group.0.try_wait().map_err(|e| e.to_string())? {
+                show_tail(&fs::read_to_string(&log).unwrap_or_default());
+                return Err(format!("stopped before it was ready ({status})"));
             }
-            return Err(format!("not ready after {limit} s"));
+            if self.probe(ready, end)? {
+                self.servers.push(Server { key: key.into(), act: s.act.clone(), group, log });
+                return Ok(());
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        Err(format!("not ready after {limit} s"))
+    }
+
+    /// Servers that did not last: their step, and why it failed after all.
+    fn stopped(&mut self) -> Vec<(String, String, String)> {
+        let mut out = Vec::new();
+        for s in &mut self.servers {
+            let why = match s.group.0.try_wait() {
+                Ok(None) => continue,
+                Ok(Some(status)) => format!("stopped before the end of the run ({status})"),
+                Err(e) => e.to_string(),
+            };
+            show_tail(&fs::read_to_string(&s.log).unwrap_or_default());
+            out.push((s.key.clone(), s.act.clone(), why));
+        }
+        out
+    }
+
+    fn step(&mut self, key: &str, s: &Step) -> Result<(), String> {
+        if let Some(ready) = &s.ready {
+            return self.serve(key, s, ready);
+        }
+        let made = s.makes.as_ref().map(|path| (path, self.repo().join(path)));
+        if let Some((path, full)) = &made
+            && full.symlink_metadata().is_ok()
+        {
+            return Err(format!("{path} was there before the command ran"));
         }
         let out = self.finish(&s.run, s.timeout_s)?;
         if let Some(see) = &s.see {
             expect(&out, see)?;
         }
-        if let Some(path) = &s.makes
-            && !self.repo().join(path).exists()
+        if let Some((path, full)) = &made
+            && !full.exists()
         {
             return Err(format!("did not create {path}"));
         }
@@ -142,7 +222,7 @@ impl<'a> Session<'a> {
         let Some(pattern) = &c.count else { return Ok(None) };
         let re = Regex::new(pattern).map_err(|e| e.to_string())?;
         // Suites print one summary per binary, so add them up.
-        let found: Vec<u64> = re.captures_iter(&out).filter_map(|m| m[1].parse().ok()).collect();
+        let found: Vec<u64> = re.captures_iter(&out).filter_map(|m| m.get(1)?.as_str().parse().ok()).collect();
         match found.iter().sum() {
             0 if found.is_empty() => {
                 show_tail(&out);
@@ -164,6 +244,10 @@ fn session_path() -> std::io::Result<PathBuf> {
 /// Fails if anything is there already, even a link that points nowhere.
 fn private_dir(dir: &Path) -> std::io::Result<()> {
     DirBuilder::new().mode(0o700).create(dir)
+}
+
+fn after(seconds: u64) -> Instant {
+    Instant::now() + Duration::from_secs(seconds)
 }
 
 fn expect(out: &str, see: &str) -> Result<(), String> {
@@ -211,11 +295,13 @@ fn copy_repo(root: &Path, to: &Path) -> Result<(), String> {
 }
 
 /// Execute everything in reading order. A failure is recorded, not hidden, and once a
-/// start step fails the later start steps and tasks are recorded as not reached.
+/// start step fails the later start steps and tasks are recorded as not reached. An
+/// interrupted run is an error, because its results would blame a command that was fine.
 pub fn all(r: &Readme, root: &Path) -> Result<BTreeMap<String, Outcome>, String> {
     let mut results = BTreeMap::new();
     let mut s = Session::new(root, &r.pass_env)?;
-    let mut record = |key: String, label: &str, res: Result<Option<u64>, String>| {
+    let mut record = |key: String, label: &str, res: Result<Option<u64>, String>| -> Result<bool, String> {
+        interrupted()?;
         let mark = if res.is_ok() { "ok  " } else { "FAIL" };
         let extra = match &res {
             Ok(Some(n)) => format!(" ({n} passed)"),
@@ -229,26 +315,31 @@ pub fn all(r: &Readme, root: &Path) -> Result<BTreeMap<String, Outcome>, String>
             Err(why) => Outcome { ok: false, count: None, why: Some(why) },
         };
         results.insert(key, outcome);
-        ok
+        Ok(ok)
     };
     let mut path_ok = true;
     if let Some(start) = &r.start {
         for (i, n) in start.needs.iter().enumerate() {
             let res = s.finish(&n.run, None).and_then(|o| expect(&o, &n.see)).map(|_| None);
-            path_ok &= record(need_key(i), &n.what, res);
+            path_ok &= record(need_key(i), &n.what, res)?;
         }
         for (i, step) in start.steps.iter().enumerate() {
-            let res = if path_ok { s.step(step).map(|_| None) } else { Err("not reached".into()) };
-            path_ok &= record(step_key(i), &step.act, res);
+            let key = step_key(i);
+            let res = if path_ok { s.step(&key, step).map(|_| None) } else { Err("not reached".into()) };
+            path_ok &= record(key, &step.act, res)?;
         }
     }
     for (i, t) in r.tasks.iter().enumerate() {
-        let res = if path_ok { s.step(t).map(|_| None) } else { Err("not reached".into()) };
-        record(task_key(i), &t.act, res);
+        let key = task_key(i);
+        let res = if path_ok { s.step(&key, t).map(|_| None) } else { Err("not reached".into()) };
+        record(key, &t.act, res)?;
     }
     for c in &r.claims {
         let res = s.claim(c);
-        record(claim_key(&c.id), &c.says, res);
+        record(claim_key(&c.id), &c.says, res)?;
+    }
+    for (key, act, why) in s.stopped() {
+        record(key, &act, Err(why))?;
     }
     Ok(results)
 }
