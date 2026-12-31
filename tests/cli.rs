@@ -184,6 +184,14 @@ fn commands_do_not_inherit_secrets() {
     assert_eq!(done(r.cmd(&["run"]).env("API_KEY", "k").output().unwrap()).0, 1);
 }
 
+/// LANG alone can name a locale that LC_ALL was correcting, and then Python does not start.
+#[test]
+fn commands_keep_the_whole_locale() {
+    let r = Repo::with(&[("wc -l < f.txt\", see: \"3\"", "echo $LC_ALL $LC_CTYPE\", see: \"C.UTF-8 en_CA.UTF-8\"")]);
+    let (code, out) = done(r.cmd(&["run"]).env("LC_ALL", "C.UTF-8").env("LC_CTYPE", "en_CA.UTF-8").output().unwrap());
+    assert_eq!(code, 0, "{out}");
+}
+
 /// `$0` is the program under test. `exec` keeps the pid, so `$$` is the pid it runs under.
 fn from_sh(r: &Repo, tmp: &Repo, script: &str) -> (i32, String) {
     let mut sh = Command::new("sh");
@@ -302,6 +310,18 @@ fn a_mail_address_is_not_a_missing_file() {
     let r = Repo::with(&[("limits:", "links: [{ to: \"mailto:sam@example.com\", for: \"Write to Sam\" }]\nlimits:")]);
     let (code, out) = r.readme(&["run"]);
     assert_eq!(code, 0, "{out}");
+}
+
+/// Agents act on the skill, so a rule it explains has to be one the program has.
+#[test]
+fn the_skill_names_only_rules_that_exist() {
+    let rules = Repo::empty().readme(&["rules"]).1;
+    let table = include_str!("../skills/readme-contract/SKILL.md").split("## Findings").nth(1).unwrap();
+    let named: Vec<&str> = table.lines().skip(4).filter_map(|l| l.split('|').nth(1)).flat_map(|c| c.split(',')).map(str::trim).collect();
+    assert!(named.len() > 5, "{named:?}");
+    for id in named {
+        assert!(rules.lines().any(|l| l.starts_with(&format!("{id} "))), "no rule {id}");
+    }
 }
 
 #[test]

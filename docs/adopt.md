@@ -19,6 +19,16 @@ Codex, Cursor and Copilot read that file.
 Claude Code 2.1.277 and later reads it when there is no `CLAUDE.md`, except on Bedrock, Vertex and Foundry.
 If you have a `CLAUDE.md`, or use one of those, put the line `@AGENTS.md` in `CLAUDE.md`.
 
+The rule block says what to do. [The skill](../skills/readme-contract/SKILL.md) teaches how to do it well:
+which output proves a statement, how to count tests, and why a command fails only inside `readme run`.
+An agent reads it when it meets a `readme.yaml`. Copy it to where your agent looks for skills:
+
+```sh
+mkdir -p ~/.agents/skills && cp -R skills/readme-contract ~/.agents/skills/
+```
+
+Claude Code looks in `~/.claude/skills`, or in `.claude/skills` for one repository.
+
 ## 3. Give Claude Code the result of each edit
 
 Merge [this hook](../agents/claude-settings.json) into `.claude/settings.json`.

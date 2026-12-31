@@ -12,7 +12,7 @@ use std::process::{Child, Command, ExitStatus, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
-const KEEP_ENV: &[&str] = &["PATH", "HOME", "USER", "LANG", "TMPDIR", "TERM"];
+const KEEP_ENV: &[&str] = &["PATH", "HOME", "USER", "LANG", "LC_ALL", "LC_CTYPE", "TMPDIR", "TERM"];
 const DEFAULT_TIMEOUT_S: u64 = 300;
 const READY_TIMEOUT_S: u64 = 30;
 /// How long to wait for an answer from a server that should not be there.
@@ -347,6 +347,15 @@ pub fn all(r: &Readme, root: &Path) -> Result<BTreeMap<String, Outcome>, String>
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_skill_lists_the_variables_that_are_kept() {
+        let skill = include_str!("../skills/readme-contract/SKILL.md");
+        let (last, first) = KEEP_ENV.split_last().unwrap();
+        let first: Vec<String> = first.iter().map(|n| format!("`{n}`")).collect();
+        let line = format!("It keeps {} and `{last}`.", first.join(", "));
+        assert!(skill.contains(&line), "{line}");
+    }
 
     /// The folder is deleted at the end, so taking over an existing one would also delete it.
     #[test]
