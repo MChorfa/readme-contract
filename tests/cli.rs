@@ -312,6 +312,18 @@ fn a_mail_address_is_not_a_missing_file() {
     assert_eq!(code, 0, "{out}");
 }
 
+/// Agents act on the skill, so a rule it explains has to be one the program has.
+#[test]
+fn the_skill_names_only_rules_that_exist() {
+    let rules = Repo::empty().readme(&["rules"]).1;
+    let table = include_str!("../skills/readme-contract/SKILL.md").split("## Findings").nth(1).unwrap();
+    let named: Vec<&str> = table.lines().skip(4).filter_map(|l| l.split('|').nth(1)).flat_map(|c| c.split(',')).map(str::trim).collect();
+    assert!(named.len() > 5, "{named:?}");
+    for id in named {
+        assert!(rules.lines().any(|l| l.starts_with(&format!("{id} "))), "no rule {id}");
+    }
+}
+
 #[test]
 fn a_missing_shieldcn_is_an_error_not_a_silent_skip() {
     let r = Repo::with(&[("limits:", "badges: { renderer: shieldcn, dir: docs/readme }\nlimits:")]);

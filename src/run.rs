@@ -348,6 +348,15 @@ pub fn all(r: &Readme, root: &Path) -> Result<BTreeMap<String, Outcome>, String>
 mod tests {
     use super::*;
 
+    #[test]
+    fn the_skill_lists_the_variables_that_are_kept() {
+        let skill = include_str!("../skills/readme-contract/SKILL.md");
+        let (last, first) = KEEP_ENV.split_last().unwrap();
+        let first: Vec<String> = first.iter().map(|n| format!("`{n}`")).collect();
+        let line = format!("It keeps {} and `{last}`.", first.join(", "));
+        assert!(skill.contains(&line), "{line}");
+    }
+
     /// The folder is deleted at the end, so taking over an existing one would also delete it.
     #[test]
     fn a_session_folder_that_exists_is_refused() {
