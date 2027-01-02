@@ -3,8 +3,14 @@
 
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::LazyLock;
 
 pub const SCHEMA: &str = include_str!("../schema/readme.schema.json");
+
+static VALIDATOR: LazyLock<jsonschema::Validator> = LazyLock::new(|| {
+    let schema: serde_json::Value = serde_json::from_str(SCHEMA).expect("embedded schema is JSON");
+    jsonschema::validator_for(&schema).expect("embedded schema compiles")
+});
 
 /// The version of both file formats. The schema accepts no other in readme.yaml.
 pub const CONTRACT: u32 = 1;
@@ -134,15 +140,34 @@ pub fn keys(r: &Readme) -> BTreeSet<String> {
     numbered.chain(r.claims.iter().map(|c| claim_key(&c.id))).collect()
 }
 
+/// Check that every recorded outcome has a shape that agrees with readme.yaml.
+pub fn lock_issue(r: &Readme, lock: &Lock) -> Option<String> {
+    let counted: BTreeSet<String> = r.claims.iter().filter(|c| c.count.is_some()).map(|c| claim_key(&c.id)).collect();
+    for (key, o) in &lock.results {
+        if o.ok {
+            if o.why.is_some() {
+                return Some(format!("{key} passed but carries a failure reason"));
+            }
+            if counted.contains(key) && !matches!(o.count, Some(n) if n > 0) {
+                return Some(format!("{key} passed without a positive count"));
+            }
+            if !counted.contains(key) && o.count.is_some() {
+                return Some(format!("{key} carries a count that readme.yaml does not ask for"));
+            }
+        } else if o.count.is_some() {
+            return Some(format!("{key} failed but carries a count"));
+        }
+    }
+    None
+}
+
 /// Parse and validate. On failure returns one finding per schema violation.
 pub fn load(source: &str) -> Result<Readme, Vec<String>> {
     // Read as YAML first: going straight to JSON keeps the last of two equal keys and drops the other.
     let value = serde_yaml_ng::from_str::<serde_yaml_ng::Value>(source)
         .and_then(serde_yaml_ng::from_value::<serde_json::Value>)
         .map_err(|e| vec![format!("S1 not valid YAML: {e}")])?;
-    let schema: serde_json::Value = serde_json::from_str(SCHEMA).expect("embedded schema is JSON");
-    let validator = jsonschema::validator_for(&schema).expect("embedded schema compiles");
-    let errors: Vec<String> = validator
+    let errors: Vec<String> = VALIDATOR
         .iter_errors(&value)
         .map(|e| {
             let at = e.instance_path().to_string();

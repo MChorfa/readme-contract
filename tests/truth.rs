@@ -185,3 +185,189 @@ fn a_stopped_run_leaves_nothing_behind() {
     assert!(code == 2 && out.contains("interrupted"), "{out}");
     assert!(!r.0.join("README.md").exists(), "a stopped run must not publish");
 }
+
+#[test]
+fn a_sentence_with_dots_or_colons_in_versions_and_paths_is_still_one_sentence() {
+    let long = "It runs Rust 1.100.1 from readme.yaml against 127.0.0.1:8080 one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen seventeen eighteen nineteen twenty lines";
+    let (code, out) = Repo::with(&[("It reads one file at a time.", long)]).readme(&["check"]);
+    assert!(code == 1 && findings(&out).iter().all(|l| l.starts_with("readme.yaml: W4 ")), "{out}");
+}
+
+#[test]
+fn placeholders_in_non_prose_fields_are_caught() {
+    for (from, to) in [
+        ("name: sample", "name: FILL-sample"),
+        ("start:\n  steps:", "start:\n  needs: [{ what: \"Rust\", run: \"FILL --version\", see: \"1\" }]\n  steps:"),
+        ("makes: \"f.txt\"", "makes: \"FILL.txt\""),
+        ("limits:", "links: [{ to: \"FILL.md\", for: \"Read more\" }]\nlimits:"),
+        ("by: tested", "by: tested\n    badge: FILL"),
+    ] {
+        let (code, out) = Repo::with(&[(from, to)]).readme(&["check"]);
+        let found = findings(&out);
+        assert!(code == 1 && !found.is_empty(), "{to}: {out}");
+        assert!(found.iter().any(|l| l.starts_with("readme.yaml: W5 ")), "{to}: {out}");
+    }
+}
+
+#[test]
+fn a_claim_cannot_hide_a_failure_with_exit_0_or_set_plus_e() {
+    for cmd in [
+        "seq 1 || exit 0",
+        "seq 1; exit 0",
+        "seq 1 || true # note",
+        "(seq 1 || true)",
+        "set +e; seq 1",
+        "set +o pipefail; seq 1",
+    ] {
+        let (code, out) = Repo::with(&[(SUITE, &format!("run: \"{cmd}\""))]).readme(&["check"]);
+        let found = findings(&out);
+        assert!(code == 1 && !found.is_empty(), "{cmd}: {out}");
+        assert!(found.iter().all(|l| l.starts_with("readme.yaml: C1 ")), "{cmd}: {out}");
+    }
+}
+
+#[test]
+fn a_scanned_claim_about_tests_is_refused_even_with_a_count() {
+    let (code, out) = Repo::with(&[("by: tested", "by: scanned\n    see: \"passed\"")]).readme(&["check"]);
+    let found = findings(&out);
+    assert!(code == 1 && found.iter().all(|l| l.starts_with("readme.yaml: C2 ")), "{out}");
+
+    let r = Repo::with(&[
+        ("says: \"The tests pass.\"", "says: \"The `test` command prints help.\""),
+        ("by: tested", "by: scanned\n    see: \"passed\""),
+        ("    count: '(\\d+) passed'\n", ""),
+    ]);
+    let (code, out) = r.readme(&["run"]);
+    assert_eq!(code, 0, "{out}");
+}
+
+#[test]
+fn a_link_to_git_internals_empty_dir_or_external_symlink_is_refused() {
+    let (r, outside) = (Repo::with(&[("limits:", "links: [{ to: \".git/HEAD\", for: \"Git head\" }]\nlimits:")]), Repo::empty());
+    let (code, out) = r.readme(&["check"]);
+    assert!(code == 1 && out.contains("L1 .git/HEAD"), "{out}");
+
+    let r = Repo::with(&[("limits:", "links: [{ to: \"empty\", for: \"Empty dir\" }]\nlimits:")]);
+    fs::create_dir(r.0.join("empty")).unwrap();
+    let (code, out) = r.readme(&["check"]);
+    assert!(code == 1 && out.contains("L1 empty"), "{out}");
+
+    outside.put("secret.txt", "x\n");
+    let r = Repo::with(&[("limits:", "links: [{ to: \"ext.txt\", for: \"Outside file\" }]\nlimits:")]);
+    std::os::unix::fs::symlink(outside.0.join("secret.txt"), r.0.join("ext.txt")).unwrap();
+    let (code, out) = r.readme(&["check"]);
+    assert!(code == 1 && out.contains("L1 ext.txt"), "{out}");
+
+    let r = Repo::with(&[("limits:", "links: [{ to: \"javascript:alert\", for: \"Bad link\" }]\nlimits:")]);
+    let (code, out) = r.readme(&["check"]);
+    assert!(code == 1 && out.contains("L1 javascript:alert"), "{out}");
+}
+
+#[test]
+fn whitespace_only_fields_and_bad_badge_dirs_are_refused() {
+    for (from, to) in [
+        ("summary: \"Counts the lines in a file and prints one number.\"", "summary: \"                    \""),
+        ("limits: [\"It reads one file at a time.\"]", "limits: [\"               \"]"),
+        (COUNT, "run: \"   \", see: \"3\""),
+        ("see: \"3\"", "see: \"   \""),
+        ("limits:", "badges: { renderer: shieldcn, dir: docs/readme/ }\nlimits:"),
+        ("limits:", "badges: { renderer: shieldcn, dir: docs//readme }\nlimits:"),
+    ] {
+        let (code, out) = Repo::with(&[(from, to)]).readme(&["check"]);
+        let found = findings(&out);
+        assert!(code == 1 && !found.is_empty(), "{to}: {out}");
+        assert!(found.iter().all(|l| l.starts_with("readme.yaml: S1 ")), "{to}: {out}");
+    }
+}
+
+#[test]
+fn check_refuses_a_lock_with_invalid_outcome_shape() {
+    for mutate in [
+        |v: &mut serde_json::Value| {
+            v["results"]["claim.suite"]["count"] = 0.into();
+        },
+        |v: &mut serde_json::Value| {
+            v["results"]["claim.suite"].as_object_mut().unwrap().remove("count");
+        },
+        |v: &mut serde_json::Value| {
+            v["results"]["start.1"]["count"] = 99.into();
+        },
+        |v: &mut serde_json::Value| {
+            v["results"]["start.1"]["why"] = "x".into();
+        },
+    ] {
+        let r = Repo::with(&[]);
+        assert_eq!(r.readme(&["run"]).0, 0);
+        let mut lock: serde_json::Value = serde_json::from_str(&r.get("readme.lock.json")).unwrap();
+        mutate(&mut lock);
+        r.put("readme.lock.json", &lock.to_string());
+        let (code, out) = r.readme(&["check"]);
+        assert!(code == 1 && out.contains("R1 readme.lock.json:"), "{out}");
+    }
+}
+
+#[test]
+fn a_failing_see_cannot_inject_html_or_an_image() {
+    let r = Repo::with(&[("see: \"3\"", "see: \"<svg\"")]);
+    assert_eq!(r.readme(&["run"]).0, 1);
+    assert!(r.get("README.md").contains("did not print \"&lt;svg\""), "{}", r.get("README.md"));
+
+    let r = Repo::with(&[("see: \"3\"", "see: \"![x](https://img.shields.io/badge/a-b-green)\"")]);
+    assert_eq!(r.readme(&["run"]).0, 1);
+    assert!(r.get("README.md").contains("did not print \"\\![x](https://img.shields.io/badge/a-b-green)\""), "{}", r.get("README.md"));
+}
+
+#[test]
+fn link_labels_cannot_break_out_of_markdown_links() {
+    let r = Repo::with(&[(
+        "limits:",
+        "links:\n  - { to: \"https://example.com\", for: \"Read](https://evil.com) or [this and `code [ok]`\" }\n  - { to: \"https://example.com/b\", for: \"Ends with \\\\\" }\nlimits:",
+    )]);
+    let (code, out) = r.readme(&["run"]);
+    assert_eq!(code, 0, "{out}");
+    let md = r.get("README.md");
+    assert!(md.contains("[Read\\](https://evil.com) or \\[this and `code [ok]`](https://example.com)"), "{md}");
+    assert!(md.contains("[Ends with \\\\](https://example.com/b)"), "{md}");
+}
+
+#[test]
+fn a_see_with_leading_and_trailing_spaces_is_quoted_for_commonmark() {
+    let r = Repo::with(&[(COUNT, "run: \"cat note\", see: \" 3 \"")]);
+    r.put("note", " 3 \n");
+    let (code, out) = r.readme(&["run"]);
+    assert_eq!(code, 0, "{out}");
+    assert!(r.get("README.md").contains("You see `  3  `."), "{}", r.get("README.md"));
+}
+
+#[test]
+fn a_fifo_in_the_repo_does_not_hang_run_and_readonly_dirs_clean_up() {
+    let (r, tmp) = (Repo::with(&[("run: \"seq 3 > f.txt\"", "run: \"seq 3 > f.txt && mkdir ro && chmod 555 ro\"")]), Repo::empty());
+    r.put("tracked.pipe", "x\n");
+    assert!(Command::new("git").args(["add", "tracked.pipe"]).current_dir(&r.0).status().unwrap().success());
+    fs::remove_file(r.0.join("tracked.pipe")).unwrap();
+    assert!(Command::new("mkfifo").arg("tracked.pipe").current_dir(&r.0).status().unwrap().success());
+    let (code, out) = done(r.cmd(&["run"]).env("TMPDIR", &tmp.0).output().unwrap());
+    assert_eq!(code, 0, "{out}");
+    assert!(out.contains("special file tracked.pipe is not copied"), "{out}");
+    let left: Vec<_> = fs::read_dir(&tmp.0).unwrap().filter(|e| e.as_ref().unwrap().file_name() != ".git").collect();
+    assert!(left.is_empty(), "{left:?}");
+}
+
+#[test]
+fn a_count_overflow_is_a_failure_not_a_crash() {
+    let r = Repo::with(&[(SUITE, "run: \"cat note\"")]);
+    r.put("note", "9999999999999999999 passed\n9999999999999999999 passed\n");
+    let (code, out) = r.readme(&["run"]);
+    assert!(code == 1 && out.contains("count of passed checks overflowed"), "{out}");
+}
+
+#[test]
+fn a_timed_out_command_and_server_show_their_output() {
+    let r = Repo::with(&[(COUNT, "run: \"echo hi-finish; sleep 60\", see: \"3\", timeout_s: 1")]);
+    let (code, out) = r.readme(&["run"]);
+    assert!(code == 1 && out.contains("still running after 1 s") && out.contains("hi-finish"), "{out}");
+
+    let r = Repo::with(&[(COUNT, "run: \"echo hi-server; sleep 60\", ready: \"test -e never\", timeout_s: 1")]);
+    let (code, out) = r.readme(&["run"]);
+    assert!(code == 1 && out.contains("not ready after 1 s") && out.contains("hi-server"), "{out}");
+}

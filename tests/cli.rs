@@ -351,3 +351,65 @@ fn badges_follow_the_result() {
     assert!(r.get("docs/readme/suite.svg").contains("#991b1b"), "failing is red");
     assert!(r.get("README.md").contains("pré-prod tests: failing"));
 }
+
+#[test]
+fn version_flag_prints_the_package_version() {
+    let r = Repo::empty();
+    for flag in ["version", "--version", "-V"] {
+        let (code, out) = r.readme(&[flag]);
+        assert!(code == 0 && out.trim() == format!("readme {}", env!("CARGO_PKG_VERSION")), "{flag}: {out}");
+    }
+}
+
+#[test]
+fn init_refuses_to_overwrite_a_dangling_symlink() {
+    let (r, other) = (Repo::empty(), Repo::empty());
+    let target = other.0.join("target.yaml");
+    std::os::unix::fs::symlink(&target, r.0.join("readme.yaml")).unwrap();
+    let (code, out) = r.readme(&["init", "cli"]);
+    assert!(code == 2 && out.contains("readme.yaml already exists"), "{out}");
+    assert!(!target.exists(), "init followed a dangling symlink");
+}
+
+#[test]
+fn audit_skips_comments_and_handles_code_angle_brackets_nested_links_and_multidot_paths() {
+    let r = Repo::empty();
+    fs::create_dir(r.0.join("schema")).unwrap();
+    r.put(
+        "A.md",
+        concat!(
+            "# A\n",
+            "<!--\n",
+            "seamless\n",
+            "![x](https://img.shields.io/badge/a-b-green)\n",
+            "```sh\n",
+            "ignored\n",
+            "```\n",
+            "--> sleek <!--\n",
+            "still hidden robust\n",
+            "-->\n",
+            "Use `<!--` to start a note, never blazing.\n",
+            "Use `a < b` when robust and `c > d`.\n",
+            "[![tests: 44 passed](docs/readme/tests.svg)](docs/modern.md)\n",
+            "See `schema/gone.schema.json`, `./other/gone.rs` and `../other/gone.rs`.\n",
+            "Example: `https://img.shields.io/badge/a-b-green`.\n",
+            "<img src='https://flat.badgen.net/badge/a/b/green'>\n",
+            "\n",
+            "```sh\n",
+            "make\n",
+            "```\n",
+        ),
+    );
+    let (code, out) = r.readme(&["audit", "A.md"]);
+    assert_eq!(code, 1, "{out}");
+    assert!(out.contains("A.md:8: W1 \"sleek\""), "{out}");
+    assert!(!out.contains("A.md:9:"), "comment line leaked: {out}");
+    assert!(out.contains("A.md:11: W1 \"blazing\""), "{out}");
+    assert!(out.contains("A.md:12: W1 \"robust\""), "{out}");
+    assert!(!out.contains("A.md:13:"), "nested link leaked prose: {out}");
+    assert!(out.contains("A.md:14: A3 `schema/gone.schema.json`"), "{out}");
+    assert!(!out.contains("./other/gone.rs") && !out.contains("../other/gone.rs"), "{out}");
+    assert!(!out.contains("A.md:15:"), "code span badge flagged: {out}");
+    assert!(out.contains("A.md:16: A1 badge \"a/b/green\""), "{out}");
+    assert!(out.contains("\n5 findings"), "{out}");
+}
