@@ -15,7 +15,7 @@ pub const TABLE: &[(&str, &str, &str)] = &[
     ("W4", "no sentence over 25 words", "lint"),
     ("W5", "no placeholder text", "lint"),
     ("W6", "no image, HTML tag or HTML comment in a text", "lint"),
-    ("C1", "a claim's command can fail: no echo, printf, `|| true`", "lint"),
+    ("C1", "a claim's command can fail: no echo, printf, `|| true`, `exit 0`", "lint"),
     ("C2", "a claim about tests says how many passed", "lint"),
     ("C3", "claim ids are unique", "lint"),
     ("L1", "every local link points at a file git can see", "lint"),
@@ -63,20 +63,23 @@ static PLACEHOLDER_RE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"\b(TODO|TBD|FIXME|FILL)\b|(?i:lorem ipsum|coming soon|<your[-_ ])").unwrap()
 });
 static EMOJI_RE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"[\x{1F000}-\x{1FAFF}\x{2600}-\x{27BF}\x{2B50}\x{2B55}\x{FE0F}]").unwrap()
+    Regex::new(r"[\x{1F000}-\x{1FAFF}\x{2600}-\x{27BF}\x{231A}\x{231B}\x{23E9}-\x{23F3}\x{23F8}-\x{23FA}\x{2B50}\x{2B55}\x{FE0F}]").unwrap()
 });
 static MARKUP_RE: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"!\[|</?[A-Za-z][A-Za-z0-9-]*[\s/>]|<!--").unwrap());
+    LazyLock::new(|| Regex::new(r"!\[|</?[A-Za-z][A-Za-z0-9-]*[\s/>]|<!--|<!\[CDATA\[|<\?").unwrap());
 static TEST_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)\btests?\b").unwrap());
 static CANT_FAIL_RE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"(?m)\b(echo|printf)\b|(\|\||;)\s*(true|:)\s*$|^\s*(true|:)\s*$").unwrap()
+    Regex::new(
+        r"(?m)\b(echo|printf)\b|\bset\s+(?:\+[a-zA-Z]*e[a-zA-Z]*|\+o\s+(?:errexit|pipefail))\b|(?:(?:\|\||;)\s*|^\s*)(?:(?:/[A-Za-z0-9_./-]+/)?true|:|exit\s+0)(?:$|[\s;|&)#])",
+    )
+    .unwrap()
 });
 
 const MAX_WORDS: usize = 25;
 
 /// Replace each code span with the word "code". This finds spans the way GitHub does. A
 /// simpler match would skip over an image that only looks as if it were inside one.
-fn without_code(text: &str) -> String {
+pub(crate) fn without_code(text: &str) -> String {
     let (mut out, mut rest) = (String::new(), text);
     while let Some(at) = rest.find(['`', '\\']) {
         out.push_str(&rest[..at]);
@@ -97,6 +100,96 @@ fn without_code(text: &str) -> String {
         }
     }
     out + rest
+}
+
+/// Extract each inline code span's content using the same CommonMark rules as `without_code`.
+pub(crate) fn code_spans(text: &str) -> Vec<&str> {
+    let (mut out, mut rest) = (Vec::new(), text);
+    while let Some(at) = rest.find(['`', '\\']) {
+        rest = &rest[at..];
+        if rest.starts_with('\\') {
+            let pair = rest.chars().take(2).map(char::len_utf8).sum();
+            rest = &rest[pair..];
+            continue;
+        }
+        let (open, after) = rest.split_at(ticks(rest));
+        if let Some(end) = span_end(after, open.len()) {
+            let mut inner = &after[..end - open.len()];
+            if inner.len() >= 2 && inner.starts_with(' ') && inner.ends_with(' ') && inner.bytes().any(|b| b != b' ') {
+                inner = &inner[1..inner.len() - 1];
+            }
+            out.push(inner);
+            rest = &after[end..];
+        } else {
+            rest = after;
+        }
+    }
+    out
+}
+
+/// Strip HTML comments across lines while leaving `<!--` inside inline code untouched.
+pub(crate) fn strip_html_comments(line: &str, in_comment: &mut bool) -> String {
+    let (mut out, mut rest) = (String::new(), line);
+    while !rest.is_empty() {
+        if *in_comment {
+            if let Some(end) = rest.find("-->") {
+                *in_comment = false;
+                rest = &rest[end + 3..];
+            } else {
+                return out;
+            }
+            continue;
+        }
+        let next_tick = rest.find('`');
+        let next_bs = rest.find('\\');
+        let next_comment = rest.find("<!--");
+        let earliest = [next_tick, next_bs, next_comment].into_iter().flatten().min();
+        let Some(at) = earliest else {
+            out.push_str(rest);
+            break;
+        };
+        out.push_str(&rest[..at]);
+        rest = &rest[at..];
+        if rest.starts_with('\\') {
+            let pair = rest.chars().take(2).map(char::len_utf8).sum();
+            out.push_str(&rest[..pair]);
+            rest = &rest[pair..];
+        } else if rest.starts_with('`') {
+            let (open, after) = rest.split_at(ticks(rest));
+            if let Some(end) = span_end(after, open.len()) {
+                out.push_str(&rest[..open.len() + end]);
+                rest = &after[end..];
+            } else {
+                out.push_str(open);
+                rest = after;
+            }
+        } else if let Some(after) = rest.strip_prefix("<!--") {
+            *in_comment = true;
+            rest = after;
+        }
+    }
+    out
+}
+
+/// Split prose at sentence punctuation only when followed by closing quotes/brackets or whitespace/end.
+fn sentences(text: &str) -> Vec<&str> {
+    let mut out = Vec::new();
+    let mut start = 0;
+    for (i, ch) in text.char_indices() {
+        if !matches!(ch, '.' | '?' | '!' | ':' | ';') {
+            continue;
+        }
+        let rest = &text[i + ch.len_utf8()..];
+        let trimmed = rest.trim_start_matches(['"', '\'', ')', ']', '\u{201D}', '\u{2019}']);
+        if trimmed.is_empty() || trimmed.starts_with(char::is_whitespace) {
+            out.push(&text[start..i + ch.len_utf8()]);
+            start = i + ch.len_utf8();
+        }
+    }
+    if start < text.len() {
+        out.push(&text[start..]);
+    }
+    out
 }
 
 /// How many backticks `text` starts with.
@@ -131,7 +224,7 @@ pub fn prose(text: &str, assured: bool) -> Vec<String> {
     if EMOJI_RE.is_match(&plain) {
         out.push("W3 emoji. Use a word.".into());
     }
-    for s in plain.split_inclusive(['.', '?', '!', ':', ';']).collect::<Vec<_>>().iter() {
+    for s in sentences(&plain) {
         let n = s.split_whitespace().filter(|w| w.chars().any(char::is_alphanumeric)).count();
         if n > MAX_WORDS {
             out.push(format!("W4 sentence of {n} words. Split it at {MAX_WORDS}."));
@@ -145,7 +238,7 @@ pub fn prose(text: &str, assured: bool) -> Vec<String> {
 
 pub fn lint(r: &Readme, root: &Path) -> Vec<String> {
     let mut out = Vec::new();
-    let mut text = |at: String, s: &str, assured: bool| {
+    let text = |out: &mut Vec<String>, at: String, s: &str, assured: bool| {
         if MARKUP_RE.is_match(&without_code(s)) {
             out.push(format!("W6 {at}: image or HTML. For a badge, give a claim a `badge` label. Otherwise use plain text."));
         }
@@ -154,45 +247,84 @@ pub fn lint(r: &Readme, root: &Path) -> Vec<String> {
             format!("{id} {at}: {rest}")
         }));
     };
-    text("/summary".into(), &r.summary, false);
-    text("/stage/means".into(), &r.stage.means, false);
-    text("/owner".into(), &r.owner, false);
-    text("/license/name".into(), &r.license.name, false);
+    let check_placeholder = |out: &mut Vec<String>, at: String, s: &str| {
+        if let Some(m) = PLACEHOLDER_RE.find(s) {
+            out.push(format!("W5 {at}: placeholder \"{}\". Fill it in or remove the field.", m.as_str()));
+        }
+    };
+    check_placeholder(&mut out, "/name".into(), &r.name);
+    text(&mut out, "/summary".into(), &r.summary, false);
+    text(&mut out, "/stage/means".into(), &r.stage.means, false);
+    text(&mut out, "/owner".into(), &r.owner, false);
+    text(&mut out, "/license/name".into(), &r.license.name, false);
+    if let Some(file) = &r.license.file {
+        check_placeholder(&mut out, "/license/file".into(), file);
+    }
+    if let Some(badges) = &r.badges {
+        check_placeholder(&mut out, "/badges/dir".into(), &badges.dir);
+    }
     for (i, s) in r.use_when.iter().enumerate() {
-        text(format!("/use_when/{i}"), s, false);
+        text(&mut out, format!("/use_when/{i}"), s, false);
     }
     for (i, s) in r.avoid_when.iter().enumerate() {
-        text(format!("/avoid_when/{i}"), s, false);
+        text(&mut out, format!("/avoid_when/{i}"), s, false);
     }
     if let Some(start) = &r.start {
         for (i, n) in start.needs.iter().enumerate() {
-            text(format!("/start/needs/{i}"), &n.what, false);
+            text(&mut out, format!("/start/needs/{i}"), &n.what, false);
+            check_placeholder(&mut out, format!("/start/needs/{i}/run"), &n.run);
+            check_placeholder(&mut out, format!("/start/needs/{i}/see"), &n.see);
         }
         for (i, s) in start.steps.iter().enumerate() {
-            text(format!("/start/steps/{i}"), &s.act, false);
-            text(format!("/start/steps/{i}/run"), &placeholder_only(&s.run), true);
+            text(&mut out, format!("/start/steps/{i}"), &s.act, false);
+            check_placeholder(&mut out, format!("/start/steps/{i}/run"), &s.run);
+            if let Some(see) = &s.see {
+                check_placeholder(&mut out, format!("/start/steps/{i}/see"), see);
+            }
+            if let Some(makes) = &s.makes {
+                check_placeholder(&mut out, format!("/start/steps/{i}/makes"), makes);
+            }
+            if let Some(ready) = &s.ready {
+                check_placeholder(&mut out, format!("/start/steps/{i}/ready"), ready);
+            }
         }
     }
     for (i, s) in r.tasks.iter().enumerate() {
-        text(format!("/tasks/{i}"), &s.act, false);
-        text(format!("/tasks/{i}/run"), &placeholder_only(&s.run), true);
+        text(&mut out, format!("/tasks/{i}"), &s.act, false);
+        check_placeholder(&mut out, format!("/tasks/{i}/run"), &s.run);
+        if let Some(see) = &s.see {
+            check_placeholder(&mut out, format!("/tasks/{i}/see"), see);
+        }
+        if let Some(makes) = &s.makes {
+            check_placeholder(&mut out, format!("/tasks/{i}/makes"), makes);
+        }
+        if let Some(ready) = &s.ready {
+            check_placeholder(&mut out, format!("/tasks/{i}/ready"), ready);
+        }
     }
     for (i, c) in r.claims.iter().enumerate() {
-        text(format!("/claims/{i}"), &c.says, true);
-        text(format!("/claims/{i}/run"), &placeholder_only(&c.run), true);
+        text(&mut out, format!("/claims/{i}"), &c.says, true);
+        check_placeholder(&mut out, format!("/claims/{i}/run"), &c.run);
+        if let Some(see) = &c.see {
+            check_placeholder(&mut out, format!("/claims/{i}/see"), see);
+        }
+        if let Some(badge) = &c.badge {
+            check_placeholder(&mut out, format!("/claims/{i}/badge"), badge);
+        }
     }
     for (i, s) in r.limits.iter().enumerate() {
-        text(format!("/limits/{i}"), s, true);
+        text(&mut out, format!("/limits/{i}"), s, true);
     }
     for (i, l) in r.links.iter().enumerate() {
-        text(format!("/links/{i}"), &l.why, false);
+        text(&mut out, format!("/links/{i}"), &l.why, false);
+        check_placeholder(&mut out, format!("/links/{i}/to"), &l.to);
     }
 
     for (i, c) in r.claims.iter().enumerate() {
         if CANT_FAIL_RE.is_match(&c.run) {
             out.push(format!("C1 /claims/{i}: this command can print its own answer or hide a failure. Run the real check."));
         }
-        if TEST_RE.is_match(&c.says) && c.count.is_none() {
+        if TEST_RE.is_match(&without_code(&c.says)) && (c.count.is_none() || c.by == "scanned") {
             out.push(format!("C2 /claims/{i}: it mentions tests. Use `by: tested` and capture how many passed with `count`."));
         }
         if let Some(re) = &c.count
@@ -207,8 +339,8 @@ pub fn lint(r: &Readme, root: &Path) -> Vec<String> {
 
     let files = r.links.iter().map(|l| l.to.as_str()).chain(r.license.file.as_deref());
     for to in files {
-        let path = to.split('#').next().unwrap_or_default();
-        if to.contains("://") || to.starts_with("mailto:") || path.is_empty() {
+        let path = to.split(['#', '?']).next().unwrap_or_default();
+        if to.starts_with("https://") || to.starts_with("http://") || to.starts_with("mailto:") || path.is_empty() {
             continue;
         }
         if !root.join(path).exists() {
@@ -220,13 +352,17 @@ pub fn lint(r: &Readme, root: &Path) -> Vec<String> {
     out
 }
 
-/// git check-ignore exits 0 for an ignored path, 1 for any other and 128 for one outside the repository.
+/// Only files or non-empty directories that lie inside the repo and that git lists count as visible.
 fn git_sees(root: &Path, path: &str) -> bool {
-    let out = Command::new("git").args(["check-ignore", "-q", "--", path]).current_dir(root).output();
-    out.is_ok_and(|o| o.status.code() == Some(1))
-}
-
-/// Commands are not prose: keep only what W5 looks at.
-fn placeholder_only(run: &str) -> String {
-    PLACEHOLDER_RE.find(run).map(|m| m.as_str().to_string()).unwrap_or_default()
+    let inside = std::fs::canonicalize(root)
+        .and_then(|base| std::fs::canonicalize(root.join(path)).map(|target| target.starts_with(base)))
+        .unwrap_or(false);
+    if !inside {
+        return false;
+    }
+    let out = Command::new("git")
+        .args(["--literal-pathspecs", "ls-files", "-z", "--cached", "--others", "--exclude-standard", "--", path])
+        .current_dir(root)
+        .output();
+    out.is_ok_and(|o| o.status.success() && !o.stdout.is_empty())
 }

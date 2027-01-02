@@ -61,7 +61,7 @@ pub fn readme(r: &Readme, lock: &Lock) -> String {
         for c in &r.claims {
             let last = match result(&claim_key(&c.id)) {
                 Some(x) if x.ok => badge::message(x),
-                Some(x) => format!("**failing**: {}", x.why.as_deref().unwrap_or("no reason recorded")),
+                Some(x) => format!("**failing**: {}", escape_reason(x.why.as_deref().unwrap_or("no reason recorded"))),
                 None => "not run".into(),
             };
             // GitHub unescapes `\|` inside a code span when the span sits in a table.
@@ -79,14 +79,14 @@ pub fn readme(r: &Readme, lock: &Lock) -> String {
     if !r.links.is_empty() {
         w!("## Where next\n");
         for l in &r.links {
-            w!("- [{}]({})", l.why, l.to);
+            w!("- [{}]({})", escape_link_label(&l.why), l.to);
         }
         w!("");
     }
 
     w!("## Owner and license\n");
     let license = match &r.license.file {
-        Some(f) => format!("[{}]({f})", r.license.name),
+        Some(f) => format!("[{}]({f})", escape_link_label(&r.license.name)),
         None => r.license.name.clone(),
     };
     w!("{} License: {}", stop(&r.owner), stop(&license));
@@ -124,9 +124,59 @@ fn step(o: &mut String, s: &Step, res: Option<&Outcome>, pad: &str) {
 /// A reader must not lose ten minutes to a step already known to be broken.
 fn failed(res: Option<&Outcome>) -> String {
     match res {
-        Some(x) if !x.ok => format!(" **Broken on the last run: {}.**", x.why.as_deref().unwrap_or("no reason recorded")),
+        Some(x) if !x.ok => format!(" **Broken on the last run: {}.**", escape_reason(x.why.as_deref().unwrap_or("no reason recorded"))),
         _ => String::new(),
     }
+}
+
+/// Keep failure reasons (which can quote `see` or `makes`) from injecting HTML or images.
+fn escape_reason(s: &str) -> String {
+    s.replace('<', "&lt;").replace("![", "\\![")
+}
+
+/// Escape brackets outside inline code so link labels stay inside their Markdown link.
+fn escape_link_label(s: &str) -> String {
+    let (mut out, mut rest) = (String::new(), s);
+    while !rest.is_empty() {
+        let Some(at) = rest.find(['`', '\\', '[', ']']) else {
+            out.push_str(rest);
+            break;
+        };
+        out.push_str(&rest[..at]);
+        rest = &rest[at..];
+        if rest.starts_with('\\') {
+            let pair = rest.chars().take(2).map(char::len_utf8).sum();
+            out.push_str(&rest[..pair]);
+            rest = &rest[pair..];
+        } else if rest.starts_with('`') {
+            let n = rest.bytes().take_while(|b| *b == b'`').count();
+            let (open, after) = rest.split_at(n);
+            let mut pos = 0;
+            let mut end = None;
+            while let Some(i) = after[pos..].find('`') {
+                let run = after[pos + i..].bytes().take_while(|b| *b == b'`').count();
+                pos += i + run;
+                if run == n {
+                    end = Some(pos);
+                    break;
+                }
+            }
+            if let Some(end) = end {
+                out.push_str(&rest[..n + end]);
+                rest = &after[end..];
+            } else {
+                out.push_str(open);
+                rest = after;
+            }
+        } else if let Some(after) = rest.strip_prefix('[') {
+            out.push_str("\\[");
+            rest = after;
+        } else if let Some(after) = rest.strip_prefix(']') {
+            out.push_str("\\]");
+            rest = after;
+        }
+    }
+    out
 }
 
 fn stop(s: &str) -> String {
@@ -147,8 +197,11 @@ fn fence(s: &str, least: usize) -> String {
 /// Inline code, one span a line: joining the lines would show a command nobody ran.
 fn code(s: &str) -> String {
     let span = |l: &str| {
-        let (fence, pad) = (fence(l, 1), if l.starts_with('`') || l.ends_with('`') { " " } else { "" });
+        let needs_pad = l.starts_with('`')
+            || l.ends_with('`')
+            || (l.starts_with(' ') && l.ends_with(' ') && l.bytes().any(|b| b != b' '));
+        let (fence, pad) = (fence(l, 1), if needs_pad { " " } else { "" });
         format!("{fence}{pad}{l}{pad}{fence}")
     };
-    s.trim().lines().filter(|l| !l.trim().is_empty()).map(span).collect::<Vec<_>>().join("<br>")
+    s.trim_matches(['\n', '\r']).lines().filter(|l| !l.trim().is_empty()).map(span).collect::<Vec<_>>().join("<br>")
 }

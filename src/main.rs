@@ -8,6 +8,7 @@ mod run;
 use model::{Lock, Readme};
 use std::collections::BTreeSet;
 use std::fs;
+use std::io::{ErrorKind, Write};
 use std::path::Path;
 use std::process::ExitCode;
 
@@ -25,6 +26,7 @@ usage: readme <command>
   audit <file.md>                   report problems in a README written by hand
   rules                             list the rules and who enforces each one
   schema                            print the JSON Schema for readme.yaml
+  version                           print the version
 
 exit status: 0 clean, 1 findings, 2 could not run
 ";
@@ -52,6 +54,10 @@ fn main() -> ExitCode {
         }
         ["schema"] => {
             print!("{}", model::SCHEMA);
+            Ok(())
+        }
+        ["version" | "--version" | "-V"] => {
+            println!("readme {}", env!("CARGO_PKG_VERSION"));
             Ok(())
         }
         ["help" | "--help" | "-h"] => {
@@ -92,10 +98,14 @@ fn init(root: &Path, kind: &str) -> Result<(), Stop> {
         _ => return Err(Stop::Broken(format!("unknown kind \"{kind}\"\n\n{USAGE}"))),
     };
     let path = root.join(SOURCE);
-    if path.exists() {
-        return Err(Stop::Broken(format!("{SOURCE} already exists")));
-    }
-    write(&path, text.as_bytes())?;
+    let mut file = fs::OpenOptions::new().write(true).create_new(true).open(&path).map_err(|e| {
+        if e.kind() == ErrorKind::AlreadyExists {
+            Stop::Broken(format!("{SOURCE} already exists"))
+        } else {
+            Stop::Broken(format!("{}: {e}", path.display()))
+        }
+    })?;
+    file.write_all(text.as_bytes()).map_err(|e| Stop::Broken(format!("{}: {e}", path.display())))?;
     println!("wrote {SOURCE}. Replace every FILL, then: readme run");
     Ok(())
 }
@@ -150,8 +160,10 @@ fn run_all(root: &Path) -> Result<(), Stop> {
 fn check(root: &Path) -> Result<(), Stop> {
     let (source, r) = load(root)?;
     let stale = |what: &str| Stop::Findings(vec![format!("R1 {what}. Run: readme run")]);
-    let Ok(raw) = fs::read_to_string(root.join(LOCK)) else {
-        return Err(stale(&format!("{LOCK} is missing")));
+    let raw = match fs::read_to_string(root.join(LOCK)) {
+        Ok(raw) => raw,
+        Err(e) if e.kind() == ErrorKind::NotFound => return Err(stale(&format!("{LOCK} is missing"))),
+        Err(e) => return Err(Stop::Broken(format!("{LOCK}: {e}"))),
     };
     let lock: Lock = serde_json::from_str(&raw).map_err(|e| Stop::Broken(format!("{LOCK}: {e}")))?;
     if lock.contract != model::CONTRACT {
@@ -163,6 +175,9 @@ fn check(root: &Path) -> Result<(), Stop> {
     // A result that is left out would hide a failure.
     if !lock.results.keys().eq(&model::keys(&r)) {
         return Err(stale(&format!("{LOCK} does not hold one result for each command in {SOURCE}")));
+    }
+    if let Some(why) = model::lock_issue(&r, &lock) {
+        return Err(stale(&format!("{LOCK}: {why}")));
     }
     let text = render::readme(&r, &lock);
     let mut found = failures(&lock);
@@ -186,7 +201,7 @@ fn check(root: &Path) -> Result<(), Stop> {
 
 fn audit_file(path: &Path) -> Result<(), Stop> {
     let text = read(path)?;
-    let dir = path.parent().unwrap_or(Path::new("."));
+    let dir = path.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new("."));
     let found = audit::audit(&text, dir);
     let list: Vec<String> = found.iter().map(|(n, f)| format!("{}:{n}: {f}", path.display())).collect();
     if list.is_empty() { Ok(()) } else { Err(Stop::Findings(list)) }

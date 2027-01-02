@@ -67,6 +67,10 @@ func (m *ReadmeContract) Readme(ctx context.Context) error {
 		WithExec([]string{"git", "add", "."}).
 		WithExec([]string{"cargo", "build", "--release", "--locked"}).
 		WithExec([]string{"./target/release/readme", "run"}).
+		WithExec([]string{"./target/release/readme", "check"}).
+		WithExec([]string{"./target/release/readme", "audit", "README.md"}).
+		WithExec([]string{"./target/release/readme", "audit", "docs/adopt.md"}).
+		WithExec([]string{"./target/release/readme", "audit", "skills/readme-contract/SKILL.md"}).
 		WithExec([]string{"git", "add", "-N", "."}).
 		WithExec([]string{"git", "diff", "--exit-code"}).
 		Sync(ctx)

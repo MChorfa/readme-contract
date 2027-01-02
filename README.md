@@ -4,7 +4,7 @@
 
 Writes README.md from a short file of facts, runs every command in it, and fails when one stops being true.
 
-[![tests: 44 passed](docs/readme/tests.svg)](#what-is-checked)
+[![tests: 61 passed](docs/readme/tests.svg)](#what-is-checked)
 
 **Stage: experiment.** Tried on this repository and on shieldcn-zig. The file format may change.
 
@@ -72,7 +72,7 @@ You see `"title": "readme.yaml"`.
 
 | Claim | How | Last result |
 | --- | --- | --- |
-| The tests pass, including one that draws badges with a real shieldcn. | tested: `cargo test -- --include-ignored` | 44 passed |
+| The tests pass, including one that draws badges with a real shieldcn. | tested: `cargo test -- --include-ignored` | 61 passed |
 
 ## Known limits
 
