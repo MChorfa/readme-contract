@@ -134,46 +134,29 @@ fn escape_reason(s: &str) -> String {
     s.replace('<', "&lt;").replace("![", "\\![")
 }
 
-/// Escape brackets outside inline code so link labels stay inside their Markdown link.
+/// Escape brackets and trailing lone backslashes outside inline code so link labels stay intact.
 fn escape_link_label(s: &str) -> String {
-    let (mut out, mut rest) = (String::new(), s);
-    while !rest.is_empty() {
-        let Some(at) = rest.find(['`', '\\', '[', ']']) else {
-            out.push_str(rest);
-            break;
-        };
-        out.push_str(&rest[..at]);
-        rest = &rest[at..];
-        if rest.starts_with('\\') {
-            let pair = rest.chars().take(2).map(char::len_utf8).sum();
-            out.push_str(&rest[..pair]);
-            rest = &rest[pair..];
-        } else if rest.starts_with('`') {
-            let n = rest.bytes().take_while(|b| *b == b'`').count();
-            let (open, after) = rest.split_at(n);
-            let mut pos = 0;
-            let mut end = None;
-            while let Some(i) = after[pos..].find('`') {
-                let run = after[pos + i..].bytes().take_while(|b| *b == b'`').count();
-                pos += i + run;
-                if run == n {
-                    end = Some(pos);
-                    break;
+    let mut out = String::with_capacity(s.len());
+    for piece in crate::rules::inline_pieces(s) {
+        match piece {
+            crate::rules::Inline::Code { raw, .. } => out.push_str(raw),
+            crate::rules::Inline::Text(t) => {
+                let mut chars = t.chars();
+                while let Some(c) = chars.next() {
+                    match c {
+                        '\\' => match chars.next() {
+                            Some(next) => {
+                                out.push('\\');
+                                out.push(next);
+                            }
+                            None => out.push_str("\\\\"),
+                        },
+                        '[' => out.push_str("\\["),
+                        ']' => out.push_str("\\]"),
+                        _ => out.push(c),
+                    }
                 }
             }
-            if let Some(end) = end {
-                out.push_str(&rest[..n + end]);
-                rest = &after[end..];
-            } else {
-                out.push_str(open);
-                rest = after;
-            }
-        } else if let Some(after) = rest.strip_prefix('[') {
-            out.push_str("\\[");
-            rest = after;
-        } else if let Some(after) = rest.strip_prefix(']') {
-            out.push_str("\\]");
-            rest = after;
         }
     }
     out

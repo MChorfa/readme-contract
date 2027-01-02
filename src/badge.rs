@@ -12,6 +12,7 @@ use std::time::Duration;
 
 /// Dark fills with white text: readable on GitHub's light and dark pages alike.
 const STYLE: &str = "wcag=3&size=sm";
+const MAX_RESPONSE: u64 = 1024 * 1024;
 
 pub fn message(o: &Outcome) -> String {
     match (o.ok, o.count) {
@@ -88,7 +89,10 @@ impl Shieldcn {
         let request = format!("GET {path} HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n");
         conn.write_all(request.as_bytes()).map_err(io)?;
         let mut raw = Vec::new();
-        conn.read_to_end(&mut raw).map_err(io)?;
+        conn.take(MAX_RESPONSE + 1).read_to_end(&mut raw).map_err(io)?;
+        if raw.len() as u64 > MAX_RESPONSE {
+            return Err(format!("shieldcn {path}: response too large"));
+        }
         let end = raw.windows(4).position(|w| w == b"\r\n\r\n").ok_or("shieldcn sent no headers")?;
         let head = String::from_utf8_lossy(&raw[..end]).into_owned();
         let body = raw[end + 4..].to_vec();

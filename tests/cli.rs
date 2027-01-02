@@ -385,6 +385,8 @@ fn audit_skips_comments_and_handles_code_angle_brackets_nested_links_and_multido
             "```sh\n",
             "ignored\n",
             "```\n",
+            "--> sleek <!--\n",
+            "still hidden robust\n",
             "-->\n",
             "Use `<!--` to start a note, never blazing.\n",
             "Use `a < b` when robust and `c > d`.\n",
@@ -400,12 +402,14 @@ fn audit_skips_comments_and_handles_code_angle_brackets_nested_links_and_multido
     );
     let (code, out) = r.readme(&["audit", "A.md"]);
     assert_eq!(code, 1, "{out}");
-    assert!(out.contains("A.md:9: W1 \"blazing\""), "{out}");
-    assert!(out.contains("A.md:10: W1 \"robust\""), "{out}");
-    assert!(!out.contains("A.md:11:"), "nested link leaked prose: {out}");
-    assert!(out.contains("A.md:12: A3 `schema/gone.schema.json`"), "{out}");
+    assert!(out.contains("A.md:8: W1 \"sleek\""), "{out}");
+    assert!(!out.contains("A.md:9:"), "comment line leaked: {out}");
+    assert!(out.contains("A.md:11: W1 \"blazing\""), "{out}");
+    assert!(out.contains("A.md:12: W1 \"robust\""), "{out}");
+    assert!(!out.contains("A.md:13:"), "nested link leaked prose: {out}");
+    assert!(out.contains("A.md:14: A3 `schema/gone.schema.json`"), "{out}");
     assert!(!out.contains("./other/gone.rs") && !out.contains("../other/gone.rs"), "{out}");
-    assert!(!out.contains("A.md:13:"), "code span badge flagged: {out}");
-    assert!(out.contains("A.md:14: A1 badge \"a/b/green\""), "{out}");
-    assert!(out.contains("\n4 findings"), "{out}");
+    assert!(!out.contains("A.md:15:"), "code span badge flagged: {out}");
+    assert!(out.contains("A.md:16: A1 badge \"a/b/green\""), "{out}");
+    assert!(out.contains("\n5 findings"), "{out}");
 }

@@ -77,54 +77,73 @@ static CANT_FAIL_RE: LazyLock<Regex> = LazyLock::new(|| {
 
 const MAX_WORDS: usize = 25;
 
+pub(crate) enum Inline<'a> {
+    Text(&'a str),
+    Code { raw: &'a str, inner: &'a str },
+}
+
+/// Split text into plain chunks and CommonMark inline code spans.
+pub(crate) fn inline_pieces(text: &str) -> Vec<Inline<'_>> {
+    let mut out = Vec::new();
+    let (mut text_start, mut i) = (0, 0);
+    let bytes = text.as_bytes();
+    while i < bytes.len() {
+        match bytes[i] {
+            b'\\' => {
+                let rest = &text[i..];
+                i += rest.chars().take(2).map(char::len_utf8).sum::<usize>();
+            }
+            b'`' => {
+                let rest = &text[i..];
+                let n = ticks(rest);
+                let after = &rest[n..];
+                if let Some(end) = span_end(after, n) {
+                    if i > text_start {
+                        out.push(Inline::Text(&text[text_start..i]));
+                    }
+                    let raw = &rest[..n + end];
+                    let mut inner = &after[..end - n];
+                    if inner.len() >= 2 && inner.starts_with(' ') && inner.ends_with(' ') && inner.bytes().any(|b| b != b' ') {
+                        inner = &inner[1..inner.len() - 1];
+                    }
+                    out.push(Inline::Code { raw, inner });
+                    i += n + end;
+                    text_start = i;
+                } else {
+                    i += n;
+                }
+            }
+            _ => i += 1,
+        }
+    }
+    if text_start < text.len() {
+        out.push(Inline::Text(&text[text_start..]));
+    }
+    out
+}
+
 /// Replace each code span with the word "code". This finds spans the way GitHub does. A
 /// simpler match would skip over an image that only looks as if it were inside one.
 pub(crate) fn without_code(text: &str) -> String {
-    let (mut out, mut rest) = (String::new(), text);
-    while let Some(at) = rest.find(['`', '\\']) {
-        out.push_str(&rest[..at]);
-        rest = &rest[at..];
-        if rest.starts_with('\\') {
-            let pair = rest.chars().take(2).map(char::len_utf8).sum();
-            out.push_str(&rest[..pair]);
-            rest = &rest[pair..];
-            continue;
-        }
-        let (open, after) = rest.split_at(ticks(rest));
-        if let Some(end) = span_end(after, open.len()) {
-            out.push_str("code");
-            rest = &after[end..];
-        } else {
-            out.push_str(open);
-            rest = after;
+    let mut out = String::with_capacity(text.len());
+    for piece in inline_pieces(text) {
+        match piece {
+            Inline::Text(t) => out.push_str(t),
+            Inline::Code { .. } => out.push_str("code"),
         }
     }
-    out + rest
+    out
 }
 
 /// Extract each inline code span's content using the same CommonMark rules as `without_code`.
 pub(crate) fn code_spans(text: &str) -> Vec<&str> {
-    let (mut out, mut rest) = (Vec::new(), text);
-    while let Some(at) = rest.find(['`', '\\']) {
-        rest = &rest[at..];
-        if rest.starts_with('\\') {
-            let pair = rest.chars().take(2).map(char::len_utf8).sum();
-            rest = &rest[pair..];
-            continue;
-        }
-        let (open, after) = rest.split_at(ticks(rest));
-        if let Some(end) = span_end(after, open.len()) {
-            let mut inner = &after[..end - open.len()];
-            if inner.len() >= 2 && inner.starts_with(' ') && inner.ends_with(' ') && inner.bytes().any(|b| b != b' ') {
-                inner = &inner[1..inner.len() - 1];
-            }
-            out.push(inner);
-            rest = &after[end..];
-        } else {
-            rest = after;
-        }
-    }
-    out
+    inline_pieces(text)
+        .into_iter()
+        .filter_map(|p| match p {
+            Inline::Code { inner, .. } => Some(inner),
+            Inline::Text(_) => None,
+        })
+        .collect()
 }
 
 /// Strip HTML comments across lines while leaving `<!--` inside inline code untouched.
@@ -132,40 +151,35 @@ pub(crate) fn strip_html_comments(line: &str, in_comment: &mut bool) -> String {
     let (mut out, mut rest) = (String::new(), line);
     while !rest.is_empty() {
         if *in_comment {
-            if let Some(end) = rest.find("-->") {
-                *in_comment = false;
-                rest = &rest[end + 3..];
-            } else {
-                return out;
-            }
+            let Some(end) = rest.find("-->") else { return out };
+            *in_comment = false;
+            rest = &rest[end + 3..];
             continue;
         }
-        let next_tick = rest.find('`');
-        let next_bs = rest.find('\\');
-        let next_comment = rest.find("<!--");
-        let earliest = [next_tick, next_bs, next_comment].into_iter().flatten().min();
-        let Some(at) = earliest else {
-            out.push_str(rest);
-            break;
-        };
-        out.push_str(&rest[..at]);
-        rest = &rest[at..];
-        if rest.starts_with('\\') {
-            let pair = rest.chars().take(2).map(char::len_utf8).sum();
-            out.push_str(&rest[..pair]);
-            rest = &rest[pair..];
-        } else if rest.starts_with('`') {
-            let (open, after) = rest.split_at(ticks(rest));
-            if let Some(end) = span_end(after, open.len()) {
-                out.push_str(&rest[..open.len() + end]);
-                rest = &after[end..];
-            } else {
-                out.push_str(open);
-                rest = after;
+        let (mut consumed, mut opened) = (0, None);
+        for piece in inline_pieces(rest) {
+            match piece {
+                Inline::Code { raw, .. } => {
+                    out.push_str(raw);
+                    consumed += raw.len();
+                }
+                Inline::Text(t) => {
+                    if let Some(at) = t.find("<!--") {
+                        out.push_str(&t[..at]);
+                        opened = Some(consumed + at + 4);
+                        break;
+                    }
+                    out.push_str(t);
+                    consumed += t.len();
+                }
             }
-        } else if let Some(after) = rest.strip_prefix("<!--") {
-            *in_comment = true;
-            rest = after;
+        }
+        match opened {
+            Some(offset) => {
+                *in_comment = true;
+                rest = &rest[offset..];
+            }
+            None => break,
         }
     }
     out

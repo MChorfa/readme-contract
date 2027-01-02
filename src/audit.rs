@@ -37,23 +37,29 @@ pub fn audit(text: &str, dir: &Path) -> Vec<(usize, String)> {
             }
             continue;
         }
-        let stripped;
-        let line = if in_comment {
-            stripped = rules::strip_html_comments(raw, &mut in_comment);
+        let visible = if in_comment {
+            let stripped = rules::strip_html_comments(raw, &mut in_comment);
             if stripped.trim().is_empty() {
                 continue;
             }
-            stripped.as_str()
+            if !in_comment {
+                let (mark, _) = fence(stripped.trim_start());
+                if !mark.is_empty() {
+                    open = Some(mark.to_owned());
+                    first_command = first_command.or(Some(n));
+                    continue;
+                }
+            }
+            stripped
         } else {
-            raw
+            let (mark, _) = fence(raw.trim_start());
+            if !mark.is_empty() {
+                open = Some(mark.to_owned());
+                first_command = first_command.or(Some(n));
+                continue;
+            }
+            rules::strip_html_comments(raw, &mut in_comment)
         };
-        let (mark, _) = fence(line.trim_start());
-        if !mark.is_empty() {
-            open = Some(mark.to_owned());
-            first_command = first_command.or(Some(n));
-            continue;
-        }
-        let visible = rules::strip_html_comments(line, &mut in_comment);
         for span in rules::code_spans(&visible) {
             if !PATH_IN_CODE.is_match(span) {
                 continue;

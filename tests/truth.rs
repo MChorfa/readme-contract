@@ -319,14 +319,15 @@ fn a_failing_see_cannot_inject_html_or_an_image() {
 
 #[test]
 fn link_labels_cannot_break_out_of_markdown_links() {
-    let r = Repo::with(&[("limits:", "links: [{ to: \"https://example.com\", for: \"Read](https://evil.com) or [this and `code [ok]`\" }]\nlimits:")]);
+    let r = Repo::with(&[(
+        "limits:",
+        "links:\n  - { to: \"https://example.com\", for: \"Read](https://evil.com) or [this and `code [ok]`\" }\n  - { to: \"https://example.com/b\", for: \"Ends with \\\\\" }\nlimits:",
+    )]);
     let (code, out) = r.readme(&["run"]);
     assert_eq!(code, 0, "{out}");
-    assert!(
-        r.get("README.md").contains("[Read\\](https://evil.com) or \\[this and `code [ok]`](https://example.com)"),
-        "{}",
-        r.get("README.md")
-    );
+    let md = r.get("README.md");
+    assert!(md.contains("[Read\\](https://evil.com) or \\[this and `code [ok]`](https://example.com)"), "{md}");
+    assert!(md.contains("[Ends with \\\\](https://example.com/b)"), "{md}");
 }
 
 #[test]
@@ -341,9 +342,13 @@ fn a_see_with_leading_and_trailing_spaces_is_quoted_for_commonmark() {
 #[test]
 fn a_fifo_in_the_repo_does_not_hang_run_and_readonly_dirs_clean_up() {
     let (r, tmp) = (Repo::with(&[("run: \"seq 3 > f.txt\"", "run: \"seq 3 > f.txt && mkdir ro && chmod 555 ro\"")]), Repo::empty());
-    assert!(Command::new("mkfifo").arg("pipe").current_dir(&r.0).status().unwrap().success());
+    r.put("tracked.pipe", "x\n");
+    assert!(Command::new("git").args(["add", "tracked.pipe"]).current_dir(&r.0).status().unwrap().success());
+    fs::remove_file(r.0.join("tracked.pipe")).unwrap();
+    assert!(Command::new("mkfifo").arg("tracked.pipe").current_dir(&r.0).status().unwrap().success());
     let (code, out) = done(r.cmd(&["run"]).env("TMPDIR", &tmp.0).output().unwrap());
     assert_eq!(code, 0, "{out}");
+    assert!(out.contains("special file tracked.pipe is not copied"), "{out}");
     let left: Vec<_> = fs::read_dir(&tmp.0).unwrap().filter(|e| e.as_ref().unwrap().file_name() != ".git").collect();
     assert!(left.is_empty(), "{left:?}");
 }
